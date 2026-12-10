@@ -426,6 +426,7 @@
       let html = (P.options.tax || []).filter((t) => !t.retired || t.code === r.tax_code)
         .map((t) => `<option value="${esc(t.code)}" ${t.code === r.tax_code ? 'selected' : ''}>${esc(t.code === r.tax_code && k !== null ? rateLabel(k) + ' (as issued)' : t.label)}</option>`).join('');
       if (r.tax_code && !TAX[r.tax_code]) html += `<option value="${esc(r.tax_code)}" selected>${esc(k !== null ? rateLabel(k) + ' (as issued)' : r.tax_code)}</option>`;
+      if (P.can_add_tax && k === null) html += '<option value="__other">Other rate…</option>';
       return html;
     };
     const sections = sectionNets();
@@ -614,6 +615,43 @@
     grip.addEventListener('pointermove', move);
     grip.addEventListener('pointerup', up);
     grip.addEventListener('pointercancel', up);
+  }
+
+  /**
+   * "Other rate…" on a line: type a VAT percentage. The company's rate with that
+   * percentage is used, or added (it then shows in Finance → Settings → VAT rates
+   * and on every line).
+   */
+  function otherRate(r) {
+    const m = tempModal(`<div class="fwm-dialog__head"><h2>Other VAT rate</h2><button class="icon-btn" type="button" data-close aria-label="Close">${icon('x')}</button></div>
+      <div class="fwm-dialog__body"><p class="fwm-dialog__lead">For a line taxed at another rate, e.g. another country's VAT. The rate is added to your company's VAT rates and can be chosen on any line.</p>
+        <label class="label" for="orRate">VAT rate</label>
+        <div style="display:flex;align-items:center;gap:8px;max-width:180px"><input class="input" id="orRate" inputmode="decimal" autocomplete="off" placeholder="16" aria-describedby="orErr"><span>%</span></div>
+        <p class="hint" id="orErr" role="alert" style="margin-top:8px"></p></div>
+      <div class="fwm-dialog__foot"><span class="grow"></span><button class="btn" type="button" data-close>Cancel</button><button class="btn btn--primary" type="button" id="orGo">${icon('check')}Use this rate</button></div>`);
+    openModal(m);
+    const inp = $('#orRate', m), go = $('#orGo', m), err = $('#orErr', m);
+    setTimeout(() => inp.focus(), 50);
+    const submit = async () => {
+      const v = num(inp.value);
+      if (isNaN(v) || v <= 0 || v > 100) { err.textContent = 'Enter a percentage between 0 and 100, e.g. 16. For 0% choose 0% or Exempt.'; inp.focus(); return; }
+      go.disabled = true;
+      err.textContent = '';
+      try {
+        const res = await api.post('document.php', { action: 'tax_rate_add', rate: v });
+        P.options.tax = res.tax;
+        Object.keys(TAX).forEach((c) => { delete TAX[c]; });
+        res.tax.forEach((x) => { TAX[x.code] = x; });
+        r.tax_code = res.code;
+        closeModal(m);
+        renderLines();
+        renderTotals();
+        changed();
+        toast(res.added ? `${TAX[res.code].label} VAT added to your rates` : `${TAX[res.code].label} VAT is already one of your rates — now on this line`);
+      } catch (e) { err.textContent = e.message || 'The rate could not be added.'; go.disabled = false; }
+    };
+    go.addEventListener('click', submit);
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
   }
 
   // paste rows from Excel / Sheets: description, qty, unit price (tab separated)
@@ -833,7 +871,8 @@
     const rowEl = t.closest('.fwq-li');
     if (rowEl && t.dataset.rf === 'tax_code') {
       const r = S.rows.find((x) => x.uid === rowEl.dataset.uid);
-      if (r) { r.tax_code = t.value; renderTotals(); changed(); }
+      if (r && t.value === '__other') { t.value = r.tax_code || ''; otherRate(r); }
+      else if (r) { r.tax_code = t.value; renderTotals(); changed(); }
     }
     if (t.id === 'msToggle' && t.checked) msPreset([50, 50]);
   });

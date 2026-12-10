@@ -101,6 +101,8 @@ final class QiEditor
             'company' => ['name' => $company['name'], 'vat_registered' => $defaults['vat_registered'], 'logo_url' => $company['logo_url']],
             'can_edit' => $role !== 'viewer',
             'is_admin' => in_array($role, ['admin', 'bookkeeper'], true),
+            // VAT rates are added by administrators (as in Finance → Settings → VAT rates)
+            'can_add_tax' => $role === 'admin',
             'today' => date('Y-m-d'),
         ];
     }

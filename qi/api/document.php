@@ -12,6 +12,7 @@
 //   POST {action:'save', type, id, version, force, client_key, doc} → saved document
 //   POST {action:'customer_create', customer}     → new CRM customer (card)
 //   POST {action:'save_default', field, value}    → default terms / notes (admins)
+//   POST {action:'tax_rate_add', rate}            → a VAT rate for the lines (the existing one, or a new one: administrators)
 require_once __DIR__ . '/_bootstrap.php';
 require_once __DIR__ . '/../lib/QiEditor.php';
 require_once __DIR__ . '/../lib/QiWriter.php';
@@ -209,6 +210,40 @@ try {
         $DB->prepare("INSERT INTO qi_settings (company_id, $column) VALUES (?, ?) ON DUPLICATE KEY UPDATE $column = VALUES($column), updated_at = NOW()")
            ->execute([$QI_COMPANY_ID, $value]);
         qi_json(['saved' => true]);
+    }
+
+    if ($action === 'tax_rate_add') {
+        // "Other rate…" on a line: use the company's rate with this percentage, or add it
+        // (the same rates as Finance → Settings → VAT rates, so the VAT return knows them)
+        qi_require_post();
+        qi_require_writer();
+        qi_rate_limit('qi_tax_rate', 20, 600);
+        require_once __DIR__ . '/../../finances/lib/FinSettings.php';
+        $raw = str_replace([',', '%', ' '], ['.', '', ''], (string)($in['rate'] ?? ''));
+        if (!is_numeric($raw) || (float)$raw <= 0 || (float)$raw > 100) qi_error('Enter the VAT rate as a percentage between 0 and 100, e.g. 16.', 422, ['field' => 'rate']);
+        $rate = round((float)$raw, 2);
+        $find = function () use ($DB, $QI_COMPANY_ID, $rate): ?string {
+            foreach (QiWriter::taxOptions($DB, $QI_COMPANY_ID) as $code => $o) {
+                if (empty($o['retired']) && $code !== 'EXEMPT' && abs((float)$o['rate'] - $rate) < 0.005) return (string)$code;
+            }
+            return null;
+        };
+        $code = $find();
+        $added = false;
+        if ($code === null) {
+            if (strtolower($QI_ROLE) !== 'admin') {
+                qi_error('There is no ' . QiMoney::rate($rate) . '% VAT rate yet. Ask an administrator to add it (here, or under Finance → Settings → VAT rates).', 403);
+            }
+            try {
+                FinSettings::saveTaxRate($DB, $QI_COMPANY_ID, $QI_USER_ID, $QI_ROLE, ['rate' => $rate, 'name' => 'VAT ' . QiMoney::rate($rate) . '%']);
+            } catch (FinUserError | FinForbidden $e) {
+                qi_error($e->getMessage(), $e instanceof FinForbidden ? 403 : 422);
+            }
+            $code = $find();
+            if ($code === null) qi_error('The rate could not be added. Try again.', 500);
+            $added = true;
+        }
+        qi_json(['code' => $code, 'added' => $added, 'tax' => array_values(QiWriter::taxOptions($DB, $QI_COMPANY_ID))]);
     }
 
     qi_error('Unknown action', 400);
