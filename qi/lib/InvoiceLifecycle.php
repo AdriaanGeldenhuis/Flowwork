@@ -60,6 +60,24 @@ class InvoiceLifecycle
             (self::$issueValidator)($db, $companyId, $invoiceId);
         }
 
+        // A draft saved before a VAT rate change still carries the old rate.
+        // A tax invoice charges the rate in force when it is issued, so the
+        // draft is re-saved first (the editor applies the new rate and keeps
+        // the payment schedule adding up) rather than silently re-priced here.
+        if ($invoice['status'] === 'draft' && empty($invoice['journal_id'])) {
+            require_once __DIR__ . '/../../finances/lib/TaxCodes.php';
+            $stmt = $db->prepare("SELECT tax_code_id, tax_rate FROM invoice_lines WHERE invoice_id = ? AND tax_code_id IS NOT NULL");
+            $stmt->execute([$invoiceId]);
+            $lines = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            foreach ((new TaxCodes($db, $companyId))->withCurrentRates($lines) as $i => $l) {
+                if (abs((float)$l['tax_rate'] - (float)$lines[$i]['tax_rate']) > 0.004) {
+                    throw new Exception('The VAT rate changed since invoice ' . $invoice['invoice_number'] . ' was saved ('
+                        . rtrim(rtrim(number_format((float)$lines[$i]['tax_rate'], 2, '.', ''), '0'), '.') . '% is now '
+                        . rtrim(rtrim(number_format((float)$l['tax_rate'], 2, '.', ''), '0'), '.') . '%). Open it, check the amounts and save it, then issue it.');
+                }
+            }
+        }
+
         if ($updateStatus && $invoice['status'] === 'draft') {
             $db->prepare("UPDATE invoices SET status = 'sent', updated_at = NOW()
                            WHERE id = ? AND company_id = ?")

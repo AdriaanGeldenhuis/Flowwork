@@ -20,6 +20,58 @@
   const radio = (name, list, cur) => `<div class="seg" role="radiogroup">${list.map(([v, l]) => `<button type="button" data-radio="${name}" data-v="${esc(v)}" class="${String(cur) === String(v) ? 'is-on' : ''}" aria-pressed="${String(cur) === String(v)}">${esc(l)}</button>`).join('')}</div>`;
   const toggle = (name, label, on, hint = '', disabled = false) => `<label class="switch"><input type="checkbox" data-k="${name}" ${on ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span class="switch__track"></span><span>${esc(label)}${hint ? `<small class="fwf-muted" style="display:block">${esc(hint)}</small>` : ''}</span></label>`;
 
+  /** A rate with enough digits to matter: 18.2534, 0.00068412, 1462.5 */
+  function fxFmt(v) {
+    if (!(v > 0) || !isFinite(v)) return '—';
+    if (v >= 100) return F.group(Math.round(v * 100) / 100);
+    if (v >= 1) return String(Math.round(v * 10000) / 10000);
+    return String(Number(v.toPrecision(5)));
+  }
+  const pct = (r) => String(Math.round(Number(r) * 100) / 100) + '%';
+  const TYPE_WORD = { output: 'Sales', zero: 'Sales', exempt: 'Sales', input: 'Purchases' };
+
+  /** VAT rates (administrators): change the standard rate, add rates, switch added ones off. */
+  function vatRatesCard() {
+    const list = S.tax_rates || [];
+    const std = list.find((t) => t.code.toUpperCase() === 'STD');
+    const row = (t) => `<tr class="${t.active ? '' : 'is-off'}" data-tax="${t.id}">
+        <td><div class="fwf-cell2"><b>${esc(t.name || t.code)}</b><small><span class="fwf-code">${esc(t.code)}</span> · ${esc(TYPE_WORD[t.type] || t.type)}${t.code.toUpperCase() === 'INPUT' ? ' · follows the standard rate' : ''}</small></div></td>
+        <td class="r"><b>${esc(pct(t.rate))}</b></td>
+        <td class="r hide-narrow">${t.used ? esc(String(t.used)) : '—'}</td>
+        <td class="r fwf-nowrap">${t.active ? '' : F.tonePill('muted', 'Off')}
+          <button class="btn btn--sm btn--ghost" type="button" data-taxedit="${t.id}">${icon('pen')}${t.rate_fixed ? 'Rename' : 'Change'}</button>
+          ${t.core ? '' : `<button class="btn btn--sm btn--ghost" type="button" data-taxonoff="${t.id}" data-on="${t.active ? 0 : 1}">${t.active ? 'Switch off' : 'Switch on'}</button>`}</td></tr>`;
+    return card('vatrates', 'if-vat', 'VAT rates', `The rates offered on quote, invoice, credit note and bill lines.${std ? ` Your standard rate is <b>${esc(pct(std.rate))}</b>.` : ''} A new rate applies to new documents and drafts; issued invoices and credit notes keep the rate they were issued at, and nothing already in the books changes.`, `
+      ${S.vat_in_flight ? `<div class="fwf-hint">${icon('lock', 'i--xs')} A prepared VAT return must be filed before a rate can change.</div>` : ''}
+      <div class="fwf-table-wrap"><table class="fwf-table"><thead><tr><th>Rate</th><th class="r">%</th><th class="r hide-narrow">Lines using it</th><th></th></tr></thead><tbody>${list.map(row).join('')}</tbody></table></div>
+      <button class="btn btn--sm" type="button" id="taxAdd" style="margin-top:10px">${icon('plus')}Add a VAT rate</button>
+      <p class="fwf-hint">Add a rate for another country (e.g. 16% for Zambia or Kenya, 14% for Botswana) or a reduced rate, then choose it on the line. The VAT return counts every rate above 0% as standard-rated.</p>`, false);
+  }
+
+  function taxDialog(t) {
+    const isNew = !t;
+    t = t || { name: '', rate: '', code: '', rate_fixed: false };
+    F.formDialog({
+      title: isNew ? 'Add a VAT rate' : (t.rate_fixed ? 'Rename ' : 'Change ') + (t.name || t.code),
+      submit: isNew ? 'Add rate' : 'Save',
+      html: `<div class="fwf-grid2">
+          <div class="field fwf-span2"><label class="label" for="txName">Name<span class="req">*</span></label><input class="input" id="txName" name="name" maxlength="120" value="${esc(t.name)}" placeholder="Zambia standard rate"></div>
+          <div class="field"><label class="label" for="txRate">Rate (%)<span class="req">*</span></label><input class="input fwf-amount" id="txRate" name="rate" inputmode="decimal" value="${t.rate === '' ? '' : esc(String(t.rate))}" placeholder="16" ${t.rate_fixed ? 'readonly' : ''}></div>
+          ${isNew ? '<div class="field"><label class="label" for="txCode">Short code</label><input class="input" id="txCode" name="code" maxlength="20" placeholder="Made for you" style="text-transform:uppercase"></div>' : ''}
+        </div>
+        ${!isNew && !t.rate_fixed ? `<p class="fwf-hint">${t.code.toUpperCase() === 'STD' ? 'Purchases at the standard rate follow this rate. ' : ''}Issued invoices and credit notes keep the rate they were issued at. Quotes, drafts and recurring invoices use the new rate from now on.${t.used ? ` ${esc(String(t.used))} existing lines carry this rate.` : ''}</p>` : ''}`,
+      onSubmit: async (f) => {
+        const body = { op: 'tax_rate', id: isNew ? 0 : t.id, name: f.name.value.trim(), rate: f.rate.value.trim() };
+        if (isNew) body.code = f.code.value.trim().toUpperCase();
+        if (!isNew && !t.rate_fixed && Math.abs(F.parseMoney(body.rate) - Number(t.rate)) > 0.004) {
+          if (!(await dialog({ title: `Change ${t.name || t.code} to ${body.rate.replace('%', '')}%?`, body: 'From now on new quotes, invoices, recurring invoices and bills use the new rate. Issued invoices and anything already in the books keep their rate. Only change a statutory rate on the date it takes effect.', confirm: 'Change rate' }))) return false;
+        }
+        apply(await api.post('settings.php', body));
+        toast(isNew ? 'VAT rate added' : 'VAT rate saved');
+      },
+    });
+  }
+
   async function load() {
     try { S = await api.get('settings.php'); } catch (e) { content.innerHTML = F.errorBox(e); return; }
     paint();
@@ -28,7 +80,7 @@
   function paint() {
     const p = BOOT.prefs, c = S.company, admin = can('admin');
     const sections = [['Your Finance', [['look', 'if-sliders', 'Look'], ['start', 'home', 'Start and numbers'], ['panels', 'if-layout', 'Your overview'], ['views', 'bookmark', 'Saved views'], ['keys', 'keyboard', 'Shortcuts']]]];
-    if (admin) sections.push(['For the company', [['clook', 'palette', 'Company colour'], ['words', 'if-words', 'Wording'], ['parts', 'if-power', 'Parts of Finance'], ['layout', 'if-layout', 'Overview layout'], ['limits', 'if-hourglass', 'Thresholds'], ['rules', 'if-rules', 'Rules'], ['books', 'if-ledger', 'Books and VAT'], ['map', 'if-map', 'Account mappings'], ['fx', 'if-fx', 'Exchange rates']]]);
+    if (admin) sections.push(['For the company', [['clook', 'palette', 'Company colour'], ['words', 'if-words', 'Wording'], ['parts', 'if-power', 'Parts of Finance'], ['layout', 'if-layout', 'Overview layout'], ['limits', 'if-hourglass', 'Thresholds'], ['rules', 'if-rules', 'Rules'], ['books', 'if-ledger', 'Books and VAT'], ['vatrates', 'if-vat', 'VAT rates'], ['map', 'if-map', 'Account mappings'], ['fx', 'if-fx', 'Exchange rates']]]);
     else if (can('write')) sections.push(['For the company', [['fx', 'if-fx', 'Exchange rates']]]);
     nav.innerHTML = sections.map(([h, items]) => `<h5>${esc(h)}</h5>${items.map(([id, ic, l]) => `<a href="#${id}" data-nav="${id}">${icon(ic)}${esc(l)}</a>`).join('')}`).join('');
     const L = c.labels, D = S.defaults;
@@ -68,17 +120,23 @@
       html += card('books', 'if-ledger', 'Books and VAT', 'Read by the posting engine, reports and the VAT return.', `<div class="fwf-grid2">
         <div class="field"><label class="label" for="bFy">Financial year starts in</label><select class="select" id="bFy" data-e="fiscal_year_start">${S.months.map((m) => `<option${S.engine.fiscal_year_start === m ? ' selected' : ''}>${m}</option>`).join('')}</select></div>
         <div class="field"><span class="label">VAT basis</span>${radio('vat_basis', [['invoice', 'Invoice (accrual)'], ['payments', 'Payments (cash)']], S.engine.vat_basis)}${S.vat_in_flight ? `<div class="fwf-hint">${icon('lock', 'i--xs')} A prepared return must be filed before the basis can change.</div>` : ''}</div></div>`);
+      html += vatRatesCard();
       const groups = [...new Set(S.mappings.map((m) => m.group))];
       html += card('map', 'if-map', 'Account mappings', 'Which account the posting engine uses for each role. Unpinned roles use the standard account of your chart.', groups.map((g) => `<div class="fwf-formsec"><h4>${esc(g)}</h4>${S.mappings.filter((m) => m.group === g).map((m) => `<div class="fwf-maprow"><span>${esc(m.label)}${m.pinned ? '' : ' <small class="fwf-muted">standard</small>'}</span>
         <select class="select" data-map="${m.key}">${F.accountOptions(m.account_id, (a) => m.types.includes(a.type))}</select></div>`).join('')}</div>`).join(''));
     }
     if (can('write')) {
-      html += card('fx', 'if-fx', 'Exchange rates', 'Rand for one unit of a foreign currency on a date. Used for foreign invoices and bills when no rate is given.', `
-        <div class="fwf-grid4" style="align-items:end"><div class="field"><label class="label" for="fxC">Currency</label><input class="input" id="fxC" maxlength="3" placeholder="USD" style="text-transform:uppercase"></div>
+      const curs = S.currencies || [];
+      const curOpts = curs.length
+        ? `<option value="">Choose…</option>${curs.filter((x) => x.pinned).map((x) => `<option value="${esc(x.code)}">${esc(x.code)} — ${esc(x.name)}</option>`).join('')}<option disabled>──────────</option>${curs.filter((x) => !x.pinned).map((x) => `<option value="${esc(x.code)}">${esc(x.code)} — ${esc(x.name)}</option>`).join('')}`
+        : '';
+      html += card('fx', 'if-fx', 'Exchange rates', 'What a foreign currency is worth in rand on a date. Used for foreign invoices, bills, supplier credits and payments when no rate is typed on the document. Enter it either way round.', `
+        <div class="fwf-grid4" style="align-items:end"><div class="field"><label class="label" for="fxC">Currency</label>${curOpts ? `<select class="select" id="fxC">${curOpts}</select>` : '<input class="input" id="fxC" maxlength="3" placeholder="USD" style="text-transform:uppercase">'}</div>
         <div class="field"><label class="label" for="fxD">Date</label><input class="input" id="fxD" type="date" value="${esc(BOOT.today)}"></div>
-        <div class="field"><label class="label" for="fxR">Rand per unit</label><input class="input fwf-amount" id="fxR" inputmode="decimal" placeholder="18.25"></div>
-        <button class="btn" type="button" id="fxAdd">${icon('plus')}Save rate</button></div>
-        ${(S.rates || []).length ? `<table class="fwf-table" style="margin-top:10px"><thead><tr><th>Currency</th><th>Date</th><th class="r">Rand</th><th>Source</th></tr></thead><tbody>${S.rates.map((x) => `<tr><td><b>${esc(x.currency)}</b></td><td>${esc(F.fmtDate(x.date, 'always'))}</td><td class="r">${esc(x.rate.toFixed(4))}</td><td>${esc(x.source)}</td></tr>`).join('')}</tbody></table>` : '<p class="fwf-muted">No rates captured yet.</p>'}`, false);
+        <div class="field"><label class="label" for="fxR"><span data-fxlab>Rand for 1 unit</span></label><input class="input fwf-amount" id="fxR" inputmode="decimal" placeholder="18.25"></div>
+        <div class="field"><label class="label" for="fxI"><span data-fxinv>Units for R 1</span></label><input class="input fwf-amount" id="fxI" inputmode="decimal" placeholder="0.0548"></div></div>
+        <div style="display:flex;gap:10px;align-items:center;margin-top:8px"><button class="btn" type="button" id="fxAdd">${icon('plus')}Save rate</button><span class="fwf-hint" id="fxHint" style="margin:0"></span></div>
+        ${(S.rates || []).length ? `<table class="fwf-table" style="margin-top:10px"><thead><tr><th>Currency</th><th>Date</th><th class="r">Rand for 1</th><th class="r">Units for R 1</th><th>Source</th></tr></thead><tbody>${S.rates.map((x) => `<tr><td><b>${esc(x.currency)}</b></td><td>${esc(F.fmtDate(x.date, 'always'))}</td><td class="r">${esc(fxFmt(x.rate))}</td><td class="r">${esc(fxFmt(1 / x.rate))}</td><td>${esc(x.source)}</td></tr>`).join('')}</tbody></table>` : '<p class="fwf-muted">No rates captured yet.</p>'}`, false);
     }
     if (admin) html += `<section><p class="fwf-hint"><button class="btn btn--sm btn--ghost" type="button" data-reset="all">${icon('undo')}Put every company setting back to standard</button> (accounts, VAT and the books are not touched).</p></section>`;
     content.innerHTML = html;
@@ -129,10 +187,40 @@
       if (!(await dialog({ title: 'Reset your own settings?', body: 'Your look, start page, overview choices and saved views go back to standard.', confirm: 'Reset', danger: true }))) return;
       try { const d = await api.post('prefs.php', { op: 'reset' }); BOOT.prefs = d.prefs; restyle(); paint(); toast('Your settings are back to standard'); } catch (e) { toastError(e); }
     });
+    const ta = $('#taxAdd');
+    if (ta) ta.addEventListener('click', () => taxDialog(null));
+    $$('[data-taxedit]').forEach((b) => b.addEventListener('click', () => taxDialog((S.tax_rates || []).find((t) => t.id === +b.dataset.taxedit))));
+    $$('[data-taxonoff]').forEach((b) => b.addEventListener('click', async () => {
+      const t = (S.tax_rates || []).find((x) => x.id === +b.dataset.taxonoff);
+      const on = b.dataset.on === '1';
+      if (!on && !(await dialog({ title: `Switch off ${t ? t.name || t.code : 'this rate'}?`, body: 'It is no longer offered on new lines. Documents and ledger lines that carry it keep it.', confirm: 'Switch off' }))) return;
+      try { apply(await api.post('settings.php', { op: 'tax_rate_active', id: +b.dataset.taxonoff, active: on })); toast(on ? 'Rate switched on' : 'Rate switched off'); } catch (e) { toastError(e); }
+    }));
     const fx = $('#fxAdd');
-    if (fx) fx.addEventListener('click', async () => {
-      try { apply(await api.post('settings.php', { op: 'rate', currency: $('#fxC').value.trim().toUpperCase(), date: $('#fxD').value, rate: F.parseMoney($('#fxR').value) })); toast('Rate saved'); } catch (e) { toastError(e); }
-    });
+    if (fx) {
+      const fxR = $('#fxR'), fxI = $('#fxI'), fxC = $('#fxC'), hint = $('#fxHint');
+      const code = () => fxC.value.trim().toUpperCase();
+      const relabel = () => {
+        const c = code() || 'unit';
+        $('[data-fxlab]').textContent = `Rand for 1 ${c}`;
+        $('[data-fxinv]').textContent = `${c === 'unit' ? 'Units' : c} for R 1`;
+        const last = (S.rates || []).find((x) => x.currency === code());
+        hint.textContent = last ? `Last ${last.currency} rate: R ${fxFmt(last.rate)} on ${F.fmtDate(last.date, 'always')}` : '';
+      };
+      // typing one side fills the other
+      fxR.addEventListener('input', () => { const v = F.parseMoney(fxR.value); fxI.value = v > 0 ? fxFmt(1 / v) : ''; fxR.dataset.src = '1'; delete fxI.dataset.src; });
+      fxI.addEventListener('input', () => { const v = parseFloat(String(fxI.value).replace(/[\s,]/g, '')); fxR.value = v > 0 ? fxFmt(1 / v) : ''; fxI.dataset.src = '1'; delete fxR.dataset.src; });
+      fxC.addEventListener('change', relabel);
+      fxC.addEventListener('input', relabel);
+      relabel();
+      fx.addEventListener('click', async () => {
+        const body = { op: 'rate', currency: code(), date: $('#fxD').value };
+        // send what was typed, so no precision is lost turning it round
+        if (fxI.dataset.src) body.per_rand = parseFloat(String(fxI.value).replace(/[\s,]/g, '')) || 0;
+        else body.rate = F.parseMoney(fxR.value);
+        try { apply(await api.post('settings.php', body)); toast('Rate saved'); } catch (e) { toastError(e); }
+      });
+    }
     $$('[data-nav]').forEach((a) => a.addEventListener('click', () => { $$('[data-nav]').forEach((x) => x.classList.toggle('is-on', x === a)); }));
   }
 

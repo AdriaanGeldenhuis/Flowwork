@@ -6,7 +6,9 @@
 //        {op: reset, part: labels|modules|rules|thresholds|accent|overview|all}
 //        {op: engine, fiscal_year_start?, vat_basis?, require_sod?}
 //        {op: mappings, map: {key: account_id|null}}
-//        {op: rate, currency, date, rate}            (bookkeepers too)
+//        {op: rate, currency, date, rate | per_rand}  (bookkeepers too)
+//        {op: tax_rate, id?, name, rate, code?}      add a VAT rate, or change one
+//        {op: tax_rate_active, id, active}           switch an added VAT rate off / on
 // Each person's own look is saved through prefs.php.
 require_once __DIR__ . '/_bootstrap.php';
 require_once __DIR__ . '/../lib/FinSettings.php';
@@ -32,6 +34,12 @@ switch (fin_op()) {
         break;
     case 'rate':
         FinSettings::saveRate($DB, $C, $FIN_USER_ID, $FIN_ROLE, $in);
+        break;
+    case 'tax_rate':
+        FinSettings::saveTaxRate($DB, $C, $FIN_USER_ID, $FIN_ROLE, $in);
+        break;
+    case 'tax_rate_active':
+        FinSettings::setTaxRateActive($DB, $C, $FIN_USER_ID, $FIN_ROLE, (int)($in['id'] ?? 0), !empty($in['active']));
         break;
     default:
         fin_error('Unknown action');

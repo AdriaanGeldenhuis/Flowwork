@@ -33,6 +33,11 @@ final class QiEditor
         $defaults = QiWriter::defaults($db, $companyId);
         $tax = QiWriter::taxOptions($db, $companyId);
         $defaultCode = QiWriter::defaultTaxCode($tax, $defaults['vat_registered']);
+        // rates switched off since this document (or the invoice a credit note is for) used them stay on its lines
+        $usedIds = [];
+        if ($id > 0 && $type !== 'recurring') $usedIds = array_column(QiWriter::lineExtras($db, $type, $id), 'tax_code_id');
+        elseif ($type === 'credit_note' && (int)($params['invoice_id'] ?? 0) > 0) $usedIds = array_column(QiWriter::lineExtras($db, 'invoice', (int)$params['invoice_id']), 'tax_code_id');
+        if ($usedIds) $tax = QiWriter::taxOptions($db, $companyId, $usedIds);
 
         $row = null;
         $lock = ['level' => 'none', 'reason' => '', 'repost' => false];
@@ -100,19 +105,30 @@ final class QiEditor
         ];
     }
 
-    /** A stored document as editor fields. $withRefs keeps line ids so ledger links survive a save. */
-    public static function fromRow(PDO $db, int $companyId, string $type, array $row, bool $withRefs): array
+    /**
+     * A stored document as editor fields. $withRefs keeps line ids so ledger
+     * links survive a save. A line that keeps the VAT rate it was stored with
+     * (an issued invoice after a rate change — QiWriter::keepsStoredRate)
+     * carries kept: {code, rate}; $keepRates asks for that on a copy too (the
+     * invoice lines a credit note starts from).
+     */
+    public static function fromRow(PDO $db, int $companyId, string $type, array $row, bool $withRefs, bool $keepRates = false): array
     {
-        $tax = QiWriter::taxOptions($db, $companyId);
-        $byId = [];
-        foreach ($tax as $code => $o) $byId[(int)$o['tax_code_id']] = $code;
-        $codeFor = function (array $l) use ($byId, $tax) {
-            $id = (int)($l['tax_code_id'] ?? 0);
-            if ($id && isset($byId[$id])) return $byId[$id];
-            $rate = (float)($l['tax_rate'] ?? 0);
-            foreach ($tax as $code => $o) if (abs($o['rate'] - $rate) < 0.005 && $code !== 'EXEMPT') return $code;
-            return $rate > 0 ? 'STD' : 'ZERO';
+        $codeFor = null;
+        $tax = [];
+        $prepareTax = function (array $lines) use ($db, $companyId, &$tax, &$codeFor) {
+            $tax = QiWriter::taxOptions($db, $companyId, array_column($lines, 'tax_code_id'));
+            $byId = [];
+            foreach ($tax as $code => $o) $byId[(int)$o['tax_code_id']] = $code;
+            $codeFor = function (array $l) use ($byId, $tax) {
+                $id = (int)($l['tax_code_id'] ?? 0);
+                if ($id && isset($byId[$id])) return $byId[$id];
+                $rate = (float)($l['tax_rate'] ?? 0);
+                foreach ($tax as $code => $o) if (abs($o['rate'] - $rate) < 0.005 && $code !== 'EXEMPT' && empty($o['retired'])) return $code;
+                return $rate > 0 ? 'STD' : 'ZERO';
+            };
         };
+        $keep = $type !== 'recurring' && ($keepRates || ($withRefs && QiWriter::keepsStoredRate($type, $row)));
 
         $doc = [
             'customer_id' => (int)($row['customer_id'] ?? 0),
@@ -161,6 +177,7 @@ final class QiEditor
             $lines = $st->fetchAll(PDO::FETCH_ASSOC);
             if ($type !== 'credit_note') $headings = LineHeadings::fetch($db, $type, (int)$row['id']);
         }
+        $prepareTax($lines);
         $rows = [];
         foreach (LineHeadings::merge($lines, $headings) as $l) {
             if (($l['_kind'] ?? 'item') === 'heading') {
@@ -176,6 +193,10 @@ final class QiEditor
                 'discount' => (float)($l['discount'] ?? 0),
                 'tax_code' => $codeFor($l),
             ];
+            if ($keep && isset($tax[$item['tax_code']])) {
+                $kept = QiWriter::keptRate(['tax_code_id' => $l['tax_code_id'] ?? null, 'tax_rate' => $l['tax_rate'] ?? null], $tax[$item['tax_code']]);
+                if ($kept !== null) $item['kept'] = ['code' => $item['tax_code'], 'rate' => $kept];
+            }
             if ($withRefs && $type !== 'recurring') $item['ref'] = (int)$l['id'];
             $rows[] = $item;
         }
@@ -275,7 +296,7 @@ final class QiEditor
             if ($iid > 0) {
                 $inv = QiWriter::lockRow($db, $companyId, 'invoice', $iid);
                 if ($inv && empty($inv['deleted_at']) && !in_array($inv['status'], ['draft', 'cancelled'], true)) {
-                    $copy = self::fromRow($db, $companyId, 'invoice', $inv, false);
+                    $copy = self::fromRow($db, $companyId, 'invoice', $inv, false, true);
                     $doc['invoice_id'] = (int)$inv['id'];
                     $doc['customer_id'] = (int)$inv['customer_id'];
                     $doc['currency'] = $copy['currency'];

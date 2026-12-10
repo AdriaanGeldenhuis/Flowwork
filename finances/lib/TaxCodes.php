@@ -64,6 +64,23 @@ class TaxCodes
         return $row ? (float)$row['rate_percent'] : 15.0;
     }
 
+    /**
+     * Lines copied onto a NEW document (a quote becoming an invoice, a
+     * recurring invoice being generated) take their VAT code's current rate:
+     * the rate in force on the new document's date, not the one the source
+     * was written with. Lines whose code is switched off or unknown keep
+     * their own rate. Each line: tax_code_id, tax_rate (other keys untouched).
+     */
+    public function withCurrentRates(array $lines): array
+    {
+        foreach ($lines as &$l) {
+            $row = $this->byId(isset($l['tax_code_id']) ? (int)$l['tax_code_id'] : null);
+            if ($row && in_array($row['type'], ['output', 'zero', 'exempt'], true)) $l['tax_rate'] = (float)$row['rate_percent'];
+        }
+        unset($l);
+        return $lines;
+    }
+
     public function byCode(string $code): ?array
     {
         foreach ($this->all() as $row) {

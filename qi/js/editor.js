@@ -50,11 +50,16 @@
     return /^-?(\d+\.?\d*|\.\d+)(e-?\d+)?$/i.test(s) ? Number(s) : NaN;
   }
   const rateOf = (code) => (TAX[code] ? Number(TAX[code].rate) : 0);
+  // An issued invoice (and a credit note against it) keeps the rate a line was issued at
+  // when the company's rate changed since; choosing another VAT code drops it (QiWriter::keepsStoredRate).
+  const keptOf = (r) => (r.kept && r.kept.code === r.tax_code ? Number(r.kept.rate) : null);
+  const rateOfRow = (r) => { const k = keptOf(r); return k !== null ? k : rateOf(r.tax_code); };
+  const rateLabel = (v) => String(Math.round(Number(v) * 100) / 100) + '%';
   function line(r) {
     const qty = num(r.qty), price = num(r.price), disc = num(r.discount);
     const q = isNaN(qty) ? 0 : qty, p = isNaN(price) ? 0 : price, d = isNaN(disc) ? 0 : disc;
     const net = rnd((q * p - d) * 100);
-    const vat = rnd(net * rateOf(r.tax_code) / 100);
+    const vat = rnd(net * rateOfRow(r) / 100);
     return { net, vat, gross: net + vat, before: rnd(q * p * 100), disc: rnd(d * 100) };
   }
   function totals() {
@@ -64,8 +69,9 @@
       const l = line(r);
       t.items++;
       t.before += l.before; t.disc += l.disc; t.net += l.net; t.vat += l.vat;
-      const key = TAX[r.tax_code] ? TAX[r.tax_code].label : '0%';
-      t.byRate[key] = t.byRate[key] || { net: 0, vat: 0, rate: rateOf(r.tax_code) };
+      const k = keptOf(r);
+      const key = k !== null ? rateLabel(k) : (TAX[r.tax_code] ? TAX[r.tax_code].label.replace(/ \(switched off\)$/, '') : '0%');
+      t.byRate[key] = t.byRate[key] || { net: 0, vat: 0, rate: rateOfRow(r) };
       t.byRate[key].net += l.net; t.byRate[key].vat += l.vat;
     });
     t.total = t.net + t.vat;
@@ -415,7 +421,13 @@
     const box = $('#linesBox');
     if (!box) return;
     const ro = amountsLocked();
-    const taxOpts = (code) => (P.options.tax || []).map((t) => `<option value="${esc(t.code)}" ${t.code === code ? 'selected' : ''}>${esc(t.label)}</option>`).join('');
+    const taxOpts = (r) => {
+      const k = keptOf(r);
+      let html = (P.options.tax || []).filter((t) => !t.retired || t.code === r.tax_code)
+        .map((t) => `<option value="${esc(t.code)}" ${t.code === r.tax_code ? 'selected' : ''}>${esc(t.code === r.tax_code && k !== null ? rateLabel(k) + ' (as issued)' : t.label)}</option>`).join('');
+      if (r.tax_code && !TAX[r.tax_code]) html += `<option value="${esc(r.tax_code)}" selected>${esc(k !== null ? rateLabel(k) + ' (as issued)' : r.tax_code)}</option>`;
+      return html;
+    };
     const sections = sectionNets();
     const rows = S.rows.map((r, i) => {
       if (r.kind === 'heading') {
@@ -437,7 +449,7 @@
             <label class="fwq-li__unit"><span>Unit</span><input data-rf="unit" list="qiUnits" maxlength="50" value="${esc(r.unit || '')}" placeholder="ea" ${dis(ro)}></label>
             <label class="fwq-li__price"><span>Price</span><input data-rf="price" inputmode="decimal" value="${esc(r.priceText != null ? r.priceText : fmtNum(r.price))}" ${dis(ro)}></label>
             <label><span>Discount</span><input data-rf="discount" inputmode="decimal" value="${esc(r.discText != null ? r.discText : (d ? fmtNum(r.discount) : ''))}" placeholder="0 or 10%" ${dis(ro)}></label>
-            <label class="fwq-li__vat"><span>VAT</span><select data-rf="tax_code" ${dis(ro)}>${taxOpts(r.tax_code)}</select></label>
+            <label class="fwq-li__vat"><span>VAT</span><select data-rf="tax_code" ${dis(ro)} ${keptOf(r) !== null ? `title="Issued at ${esc(rateLabel(keptOf(r)))} — kept after the VAT rate changed"` : ''}>${taxOpts(r)}</select></label>
           </div>
         </div>
         <div class="fwq-li__side">
@@ -524,6 +536,7 @@
       <button class="fwm-pop__item" data-v="dup" type="button">${icon('copy')}Duplicate</button>
       <button class="fwm-pop__item" data-v="up" type="button" ${i === 0 ? 'disabled' : ''}>${icon('arrow-up')}Move up<small>Alt ↑</small></button>
       <button class="fwm-pop__item" data-v="down" type="button" ${i === S.rows.length - 1 ? 'disabled' : ''}>${icon('arrow-down')}Move down<small>Alt ↓</small></button>
+      ${r.kind === 'item' && S.rows.filter((x) => x.kind === 'item').length > 1 ? `<button class="fwm-pop__item" data-v="vatall" type="button">${icon('check')}Use ${esc(TAX[r.tax_code] ? TAX[r.tax_code].label : 'this VAT')} on every line</button>` : ''}
       <div class="fwm-pop__sep"></div>
       <button class="fwm-pop__item is-danger" data-v="del" type="button">${icon('trash')}Remove</button>`, { align: 'end', width: 220, onClick: (b) => {
       const v = b.dataset.v;
@@ -536,11 +549,17 @@
       }
       if (v === 'dup') {
         const c = Object.assign({}, r, { uid: uid() });
-        delete c.ref; delete c.src;
+        delete c.ref; delete c.src; delete c.kept;
         S.rows.splice(S.rows.indexOf(r) + 1, 0, c);
         renderLines(); changed();
       }
       if (v === 'up' || v === 'down') moveRow(r, v === 'up' ? -1 : 1);
+      if (v === 'vatall') {
+        let n = 0;
+        S.rows.forEach((x) => { if (x.kind === 'item' && x.tax_code !== r.tax_code) { x.tax_code = r.tax_code; n++; } });
+        renderLines(); changed();
+        toast(n ? `VAT set to ${TAX[r.tax_code] ? TAX[r.tax_code].label : r.tax_code} on ${n} more line${n === 1 ? '' : 's'}` : 'Every line already has this VAT rate');
+      }
       if (v === 'del') removeRow(r);
     } });
   }

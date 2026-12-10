@@ -92,11 +92,21 @@ final class QiWriter
      * VAT choices for a line: the company's active output / exempt codes,
      * STD first. [code => ['code','label','name','rate','tax_code_id']]
      */
-    public static function taxOptions(PDO $db, int $companyId): array
+    public static function taxOptions(PDO $db, int $companyId, array $alsoIds = []): array
     {
         $codes = new TaxCodes($db, $companyId);
+        $rows = $codes->all();
+        // rates switched off since a stored document used them stay choosable on that document
+        $alsoIds = array_values(array_diff(array_unique(array_filter(array_map('intval', $alsoIds))), array_keys($rows)));
+        $retired = [];
+        if ($alsoIds) {
+            $st = $db->prepare("SELECT tax_code_id, code, description, rate_percent, type FROM gl_tax_codes
+                                 WHERE company_id = ? AND tax_code_id IN (" . implode(',', array_fill(0, count($alsoIds), '?')) . ")");
+            $st->execute(array_merge([$companyId], $alsoIds));
+            foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) { $rows[(int)$r['tax_code_id']] = $r; $retired[(int)$r['tax_code_id']] = true; }
+        }
         $out = [];
-        foreach ($codes->all() as $row) {
+        foreach ($rows as $row) {
             $type = strtolower((string)($row['type'] ?? ''));
             $code = strtoupper(trim((string)$row['code']));
             if (!in_array($type, ['output', 'zero', 'exempt'], true) || $code === 'INPUT' || isset($out[$code])) continue;
@@ -104,11 +114,12 @@ final class QiWriter
             $rate = (float)$row['rate_percent'];
             $out[$code] = [
                 'code'        => $code,
-                'label'       => $code === 'EXEMPT' || $type === 'exempt' ? 'Exempt' : QiMoney::rate($rate) . '%',
+                'label'       => ($code === 'EXEMPT' || $type === 'exempt' ? 'Exempt' : QiMoney::rate($rate) . '%') . (isset($retired[(int)$row['tax_code_id']]) ? ' (switched off)' : ''),
                 'name'        => (string)($row['description'] ?? $code),
                 'rate'        => $rate,
                 'tax_code_id' => (int)$row['tax_code_id'],
             ];
+            if (isset($retired[(int)$row['tax_code_id']])) $out[$code]['retired'] = true;
         }
         uksort($out, function ($a, $b) {
             $rank = ['STD' => 0, 'STANDARD' => 0, 'ZERO' => 1, 'EXEMPT' => 2];
@@ -121,10 +132,39 @@ final class QiWriter
     public static function defaultTaxCode(array $taxOptions, bool $vatRegistered): string
     {
         if ($vatRegistered) {
-            foreach ($taxOptions as $code => $o) if ($o['rate'] > 0) return $code;
+            foreach ($taxOptions as $code => $o) if ($o['rate'] > 0 && empty($o['retired'])) return $code;
         }
         if (isset($taxOptions['ZERO'])) return 'ZERO';
         return (string)(array_key_first($taxOptions) ?? 'STD');
+    }
+
+    /**
+     * Whether a line taken from a stored document keeps the VAT rate it was
+     * stored with when its VAT code is unchanged. A tax invoice charges VAT at
+     * the rate in force when it was issued (time of supply), so after a rate
+     * change an issued invoice that is corrected, and a credit note against
+     * it, stay at the old rate. Quotes, drafts and recurring templates are not
+     * tax documents yet and follow the company's current rate.
+     *   $type     the document being saved
+     *   $existing its stored row (null when new)
+     *   $fromInvoiceLine the line was copied from an invoice line (credit note "src")
+     */
+    public static function keepsStoredRate(string $type, ?array $existing, bool $fromInvoiceLine = false): bool
+    {
+        if ($type === 'credit_note') return true;
+        if ($type === 'invoice') return $existing !== null && ($existing['status'] ?? 'draft') !== 'draft';
+        return false;
+    }
+
+    /**
+     * The stored rate a line keeps (see keepsStoredRate), or null to use the
+     * code's current rate. $stored is a lineExtras() entry.
+     */
+    public static function keptRate(?array $stored, array $opt): ?float
+    {
+        if (!$stored || $stored['tax_rate'] === null || empty($opt['tax_code_id'])) return null;
+        if ((int)($stored['tax_code_id'] ?? 0) !== (int)$opt['tax_code_id']) return null;
+        return abs((float)$stored['tax_rate'] - (float)$opt['rate']) > 0.004 ? (float)$stored['tax_rate'] : null;
     }
 
     // ------------------------------------------------------------ locks
@@ -191,7 +231,7 @@ final class QiWriter
         if (!in_array($type, self::TYPES, true)) throw new QiInvalid('Unknown document type');
         $noun = self::NOUN[$type];
         $defaults = self::defaults($db, $companyId);
-        $taxOptions = self::taxOptions($db, $companyId);
+        $taxOptions = self::taxOptions($db, $companyId, $existing && $type !== 'recurring' ? array_column(self::lineExtras($db, $type, (int)$existing['id']), 'tax_code_id') : []);
         $defaultCode = self::defaultTaxCode($taxOptions, $defaults['vat_registered']);
         $fail = function (string $msg, string $field) use ($strict) {
             if ($strict) throw new QiInvalid($msg, $field);
@@ -336,6 +376,10 @@ final class QiWriter
         // ---- lines
         $carry = $existing ? self::lineExtras($db, $type, (int)$existing['id']) : [];
         $srcCarry = $invoice ? self::lineExtras($db, 'invoice', (int)$invoice['id']) : [];
+        if ($srcCarry) {
+            $more = array_diff(array_filter(array_column($srcCarry, 'tax_code_id')), array_column($taxOptions, 'tax_code_id'));
+            if ($more) $taxOptions = self::taxOptions($db, $companyId, array_merge(array_column($taxOptions, 'tax_code_id'), $more));
+        }
         $rowsIn = is_array($in['rows'] ?? null) ? array_values($in['rows']) : [];
         if (count($rowsIn) > self::MAX_ROWS) {
             $fail('A document can have at most ' . self::MAX_ROWS . ' lines.', 'rows');
@@ -374,8 +418,15 @@ final class QiWriter
                 $code = $defaultCode;
             }
             $opt = $taxOptions[$code] ?? ['rate' => 0.0, 'tax_code_id' => null];
+            $refId = self::intOf($r['ref'] ?? 0);
+            $srcId = self::intOf($r['src'] ?? 0);
+            $extra = $carry[$refId] ?? ($srcCarry[$srcId] ?? []);
+            // an issued document's line keeps the rate it was issued at (VAT rate changes)
+            $kept = null;
+            if (isset($carry[$refId]) && self::keepsStoredRate($type, $existing)) $kept = self::keptRate($carry[$refId], $opt);
+            elseif (isset($srcCarry[$srcId]) && self::keepsStoredRate($type, $existing, true)) $kept = self::keptRate($srcCarry[$srcId], $opt);
+            if ($kept !== null) $opt['rate'] = $kept;
             $m = QiMoney::line($qty, $price, $disc, $opt['rate']);
-            $extra = $carry[self::intOf($r['ref'] ?? 0)] ?? ($srcCarry[self::intOf($r['src'] ?? 0)] ?? []);
             $rows[] = [
                 'kind'        => 'item',
                 'description' => $desc,
@@ -858,12 +909,12 @@ final class QiWriter
     }
 
     /** Ledger/stock/project links of a document's stored lines, by line id. */
-    private static function lineExtras(PDO $db, string $type, int $id): array
+    public static function lineExtras(PDO $db, string $type, int $id): array
     {
         $map = [
-            'quote'       => ['quote_lines', 'quote_id', 'gl_account_id, NULL AS inventory_item_id, project_item_id, NULL AS project_board_id'],
-            'invoice'     => ['invoice_lines', 'invoice_id', 'gl_account_id, inventory_item_id, project_item_id, project_board_id'],
-            'credit_note' => ['credit_note_lines', 'credit_note_id', 'gl_account_id, inventory_item_id, NULL AS project_item_id, NULL AS project_board_id'],
+            'quote'       => ['quote_lines', 'quote_id', 'gl_account_id, NULL AS inventory_item_id, project_item_id, NULL AS project_board_id, tax_code_id, tax_rate'],
+            'invoice'     => ['invoice_lines', 'invoice_id', 'gl_account_id, inventory_item_id, project_item_id, project_board_id, tax_code_id, tax_rate'],
+            'credit_note' => ['credit_note_lines', 'credit_note_id', 'gl_account_id, inventory_item_id, NULL AS project_item_id, NULL AS project_board_id, tax_code_id, tax_rate'],
         ];
         if (!isset($map[$type])) return [];
         [$table, $fk, $cols] = $map[$type];
@@ -877,6 +928,8 @@ final class QiWriter
                     'inventory_item_id' => $r['inventory_item_id'] !== null ? (int)$r['inventory_item_id'] : null,
                     'project_item_id'   => $r['project_item_id'] !== null ? (int)$r['project_item_id'] : null,
                     'project_board_id'  => $r['project_board_id'] !== null ? (int)$r['project_board_id'] : null,
+                    'tax_code_id'       => $r['tax_code_id'] !== null ? (int)$r['tax_code_id'] : null,
+                    'tax_rate'          => $r['tax_rate'] !== null ? (float)$r['tax_rate'] : null,
                 ];
             }
             return $out;

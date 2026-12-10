@@ -489,6 +489,7 @@ body.fwf .fwm-pop { z-index: 160; }
 .fwf-srow { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 13px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); }
 .fwf-srow.is-dragging { opacity: 0.5; }
 .fwf-srow.is-off { opacity: 0.6; }
+.fwf-table tr.is-off td { opacity: 0.6; }
 .fwf-srow__grip { cursor: grab; color: var(--ink-4); display: grid; place-items: center; }
 .fwf-srow__main { min-width: 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .fwf-srow__main .input { height: 34px; }

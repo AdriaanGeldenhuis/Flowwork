@@ -110,6 +110,13 @@ final class Fin
 
     public const PERIODS = ['month', 'last_month', 'quarter', 'ytd', 'fy', 'last_fy', '12m', 'all'];
 
+    /**
+     * Decimal places kept on exchange rates (rand for one unit). Eight keep
+     * four or more significant digits even for currencies where one unit is
+     * worth a fraction of a cent (dong, rial, Lebanese pound).
+     */
+    public const FX_DP = 8;
+
     // ------------------------------------------------------------------ roles
 
     /** Who may open Finance at all. Members only when the company allows read-only access. */
@@ -377,6 +384,14 @@ final class Fin
     public static function money(float $v): string
     {
         return ($v < 0 ? '-' : '') . 'R ' . number_format(abs($v), 2, '.', ',');
+    }
+
+    /** An amount in a document's currency: "R 1,234.50" for rand, "USD 1,234.50" otherwise. */
+    public static function moneyIn(float $v, ?string $currency): string
+    {
+        $c = strtoupper(trim((string)$currency));
+        if ($c === '' || $c === 'ZAR') return self::money($v);
+        return ($v < 0 ? '-' : '') . $c . ' ' . number_format(abs($v), 2, '.', ',');
     }
 
     /** '#rrggbb' or '' */

@@ -20,6 +20,7 @@ require_once __DIR__ . '/LineHeadings.php';
 require_once __DIR__ . '/Currencies.php';
 require_once __DIR__ . '/SequenceAllocator.php';
 require_once __DIR__ . '/InvoiceLifecycle.php';
+require_once __DIR__ . '/../../finances/lib/TaxCodes.php';
 
 final class QiRecurring
 {
@@ -81,7 +82,8 @@ final class QiRecurring
 
             $st = $db->prepare("SELECT * FROM recurring_invoice_lines WHERE recurring_invoice_id = ? ORDER BY sort_order, id");
             $st->execute([$recurringId]);
-            $lines = $st->fetchAll(PDO::FETCH_ASSOC);
+            // each invoice charges the VAT rate in force when it is generated
+            $lines = (new TaxCodes($db, $companyId))->withCurrentRates($st->fetchAll(PDO::FETCH_ASSOC));
             if (!$lines) throw new RuntimeException('This recurring invoice has no lines.');
             $tpl = json_decode((string)($rec['template_data'] ?? ''), true);
             $tpl = is_array($tpl) ? $tpl : [];

@@ -18,6 +18,7 @@ require_once __DIR__ . '/LineHeadings.php';
 require_once __DIR__ . '/QiMoney.php';
 require_once __DIR__ . '/QiActivity.php';
 require_once __DIR__ . '/Currencies.php';
+require_once __DIR__ . '/../../finances/lib/TaxCodes.php';
 
 class QuoteConverter {
     private PDO $DB;
@@ -73,6 +74,8 @@ class QuoteConverter {
             $stmt->execute([$quoteId]);
             $quoteLines = $stmt->fetchAll(PDO::FETCH_ASSOC);
             if (!$quoteLines) throw new Exception('This quote has no lines to invoice');
+            // the invoice charges VAT at today's rate, even if the rate changed since the quote
+            $quoteLines = (new TaxCodes($DB, $companyId))->withCurrentRates($quoteLines);
             $t = QiMoney::totals($quoteLines);
 
             [$invoiceNumber] = (new SequenceAllocator($DB))->allocate($companyId, 'invoice', $issueDate, true);
