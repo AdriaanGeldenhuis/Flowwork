@@ -358,7 +358,8 @@ final class QiWriter
                 $currency = Currencies::isValid($existing['currency'] ?? null) ? strtoupper($existing['currency'])
                     : (Currencies::isValid($customer['currency'] ?? null) ? strtoupper($customer['currency']) : $defaults['currency']);
             }
-            $rate = is_numeric($in['exchange_rate'] ?? null) ? round((float)$in['exchange_rate'], 6) : 0.0;
+            // 8 decimals, as stored: a rate such as 0.00068412 (rand for one Vietnamese dong) keeps its digits
+            $rate = is_numeric($in['exchange_rate'] ?? null) ? round((float)$in['exchange_rate'], 8) : 0.0;
             if ($currency === Currencies::BASE) {
                 $rate = 1.0;
             } elseif ($type !== 'recurring' && ($rate <= 0 || $rate > 1000000)) {

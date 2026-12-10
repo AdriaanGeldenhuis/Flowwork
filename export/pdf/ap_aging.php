@@ -28,8 +28,11 @@ $company = $stmtC->fetch(PDO::FETCH_ASSOC);
 $asOfStr = $_GET['date'] ?? date('Y-m-d');
 
 // Fetch bills and compute outstanding balances
+// balances in rand: a bill in another currency at its own rate
+require_once __DIR__ . '/../../finances/lib/ApFx.php';
+$apFx = ApFx::ready($DB) ? "(CASE WHEN COALESCE(b.currency, 'ZAR') = 'ZAR' THEN 1 ELSE COALESCE(NULLIF(b.exchange_rate, 0), 1) END)" : '1';
 $stmt = $DB->prepare(
-    "SELECT b.id, b.supplier_id, b.due_date, b.total,
+    "SELECT b.id, b.supplier_id, b.due_date, b.total, $apFx AS fx,
             COALESCE(paid.total_paid, 0) AS total_paid,
             COALESCE(vc.total_credit, 0) AS total_credit
        FROM ap_bills b
@@ -55,7 +58,7 @@ $suppliers = [];
 foreach ($rows as $row) {
     $sid = (int)$row['supplier_id'];
     $due = $row['due_date'] ? new DateTimeImmutable($row['due_date']) : null;
-    $balance = (float)$row['total'] - (float)$row['total_paid'] - (float)$row['total_credit'];
+    $balance = round(((float)$row['total'] - (float)$row['total_paid'] - (float)$row['total_credit']) * (float)$row['fx'], 2);
     if ($balance <= 0) {
         continue;
     }

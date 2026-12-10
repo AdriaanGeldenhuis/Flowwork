@@ -76,17 +76,13 @@ try {
         }
     }
 
-    // Determine default tax rate from qi_settings if available
+    // Default tax rate: the company's standard VAT rate (Finance → Settings → VAT rates)
     $defaultTaxRate = 15.0;
     try {
-        $stmtTax = $DB->prepare("SELECT default_tax_rate FROM qi_settings WHERE company_id = ? LIMIT 1");
-        $stmtTax->execute([$companyId]);
-        $row = $stmtTax->fetch(PDO::FETCH_ASSOC);
-        if ($row && is_numeric($row['default_tax_rate'])) {
-            $defaultTaxRate = floatval($row['default_tax_rate']);
-        }
-    } catch (Exception $ex) {
-        // ignore if table not found or error
+        require_once __DIR__ . '/../../finances/lib/TaxCodes.php';
+        $defaultTaxRate = (new TaxCodes($DB, $companyId))->standardRatePercent();
+    } catch (Throwable $ex) {
+        // keep 15% if the tax codes cannot be read
     }
 
     // Fetch the board's groups so items import under their group heading,

@@ -36,12 +36,16 @@ if (!$stmt->fetch()) {
     exit;
 }
 
+// a line without a rate takes the company's standard VAT rate
+require_once __DIR__ . '/../../finances/lib/TaxCodes.php';
+try { $stdVat = (new TaxCodes($DB, $companyId))->standardRatePercent(); } catch (Throwable $e) { $stdVat = 15.0; }
+
 // Extract line fields
 $desc    = trim($line['description'] ?? '');
 $qty     = isset($line['qty']) ? (float)$line['qty'] : 1.0;
 $unit    = $line['unit'] ?? 'ea';
 $price   = isset($line['unit_price']) ? (float)$line['unit_price'] : 0.0;
-$taxRate = isset($line['tax_rate']) ? (float)$line['tax_rate'] : 15.0;
+$taxRate = isset($line['tax_rate']) ? (float)$line['tax_rate'] : $stdVat;
 $glAcc   = isset($line['gl_account_id']) && $line['gl_account_id'] ? (int)$line['gl_account_id'] : null;
 
 try {

@@ -13,7 +13,10 @@
 //     admin overrides with a reason that stays in receipt_policy_log;
 //   - "paid on the spot": the supplier payment is recorded with the posting;
 //   - the slip attached to the bill in Finance (SARS wants the source document);
-//   - project costs written to the board's cost column (or the item's activity).
+//   - project costs written to the board's cost column (or the item's activity);
+//   - a slip in another currency: kept in that currency with its rate to rand
+//     (typed, or the rate saved in Finance for the slip's date); the books get
+//     rand, and project costs are written in rand.
 //
 // The form as typed (VAT-inclusive prices, the slip's total) is kept in
 // receipt_file.form_json and used again while the bill still matches it; a
@@ -203,7 +206,8 @@ final class RcBills
         $base = [
             'supplier_id' => (int)$b['supplier_id'], 'number' => (string)$b['vendor_invoice_number'], 'issued' => $b['issue_date'], 'due' => $b['due_date'],
             'vendor_vat' => (string)($b['vendor_vat'] ?? ''), 'notes' => (string)($b['notes'] ?? ''), 'board_id' => $board, 'po_id' => $r['po_id'] ? (int)$r['po_id'] : null,
-            'currency' => 'ZAR', 'paid' => $paid, 'bill_status' => (string)$b['status'], 'from' => 'bill',
+            'currency' => strtoupper((string)($b['currency'] ?? '')) ?: 'ZAR', 'exchange_rate' => (float)($b['exchange_rate'] ?? 0) > 0 ? (float)$b['exchange_rate'] : null,
+            'paid' => $paid, 'bill_status' => (string)$b['status'], 'from' => 'bill',
         ];
         if (is_array($saved) && ($saved['hash'] ?? '') === self::billHash($bl)) {
             return $base + ['incl' => !empty($saved['incl']), 'slip_total' => isset($saved['slip_total']) ? (float)$saved['slip_total'] : null, 'lines' => (array)$saved['lines']];
@@ -373,6 +377,18 @@ final class RcBills
 
     // =============================================================== helpers
 
+    /** Rand for one unit of a slip's currency: as typed, else the rate saved in Finance for the date; null when there is none. */
+    private static function slipRate(PDO $db, int $companyId, string $cur, array $in, ?string $date): ?float
+    {
+        $v = trim(str_replace([' ', 'R'], '', (string)($in['exchange_rate'] ?? '')));
+        if (preg_match('/^\d+,\d+$/', $v)) $v = str_replace(',', '.', $v);
+        if (is_numeric($v) && (float)$v > 0) return round((float)$v, Fin::FX_DP);
+        if (!$date) return null;
+        require_once dirname(__DIR__, 2) . '/finances/lib/CurrencyService.php';
+        $r = (new CurrencyService($db, $companyId))->getRate($cur, $date);
+        return $r && $r > 0 ? round($r, Fin::FX_DP) : null;
+    }
+
     public static function standardRate(PDO $db, int $companyId): float
     {
         try {
@@ -450,7 +466,9 @@ final class RcBills
         } catch (Throwable $e) {
         }
         return ['accounts' => $accounts, 'rates' => [['rate' => $rate, 'label' => rtrim(rtrim(number_format($rate, 2, '.', ''), '0'), '.') . '% VAT'], ['rate' => 0.0, 'label' => 'No VAT']],
-                'standard_rate' => $rate, 'banks' => $banks, 'boards' => $boards, 'locked_through' => $locked, 'paid_methods' => RcKit::PAID_METHODS];
+                'standard_rate' => $rate, 'banks' => $banks, 'boards' => $boards, 'locked_through' => $locked, 'paid_methods' => RcKit::PAID_METHODS,
+                // every currency a slip can be in, the usual ones first
+                'currencies' => array_values(array_unique(array_merge(['ZAR', 'USD', 'EUR', 'GBP', 'BWP', 'NAD', 'MZN', 'ZMW', 'CNY', 'AUD'], array_keys(Currencies::all()))))];
     }
 
     /** A board the person may use (keeps the one already on the bill). */
@@ -469,8 +487,9 @@ final class RcBills
      * Form lines → Finance bill lines (net unit prices) and the totals in cents.
      * With $incl the prices include VAT: each line's net is the printed amount
      * less its VAT, exact to the cent (a cent or two of discount absorbs the rounding).
+     * A line without a rate takes $defaultRate (the company's standard rate).
      */
-    public static function financeLines(array $lines, bool $incl, ?int $boardId): array
+    public static function financeLines(array $lines, bool $incl, ?int $boardId, float $defaultRate = 15.0): array
     {
         $out = [];
         $netT = 0; $vatT = 0;
@@ -487,7 +506,7 @@ final class RcBills
             $qty = round($qty, 3);
             if ($qty <= 0) throw new RcProblem("Line $n: the quantity must be more than nil.", 422);
             $rate = RcKit::number($l['rate'] ?? '');
-            $rate = $rate === null ? 15.0 : round($rate, 2);
+            $rate = $rate === null ? $defaultRate : round($rate, 2);
             if ($rate < 0 || $rate > 100) throw new RcProblem("Line $n: choose a VAT rate.", 422);
             $grossC = (int)round($qty * $priceC);
             if ($incl) {
@@ -535,12 +554,16 @@ final class RcBills
             $add('posted', 'block', 'This bill is already in the books', 'Correct it with a supplier credit note in Finance.');
         }
         try {
-            $calc = self::financeLines((array)($in['lines'] ?? []), !empty($in['incl']), null);
+            $calc = self::financeLines((array)($in['lines'] ?? []), !empty($in['incl']), null, self::standardRate($db, $companyId));
         } catch (RcProblem $e) {
             $add('lines', 'block', $e->getMessage());
             $calc = ['lines' => [], 'net' => 0, 'vat' => 0, 'total' => 0];
         }
         $totals = ['net' => $calc['net'], 'vat' => $calc['vat'], 'total' => $calc['total']];
+        // amounts on the slip are in its own currency
+        $cur = strtoupper(trim((string)($in['currency'] ?? ''))) ?: 'ZAR';
+        $m = fn(int $c): string => $cur === 'ZAR' ? RcKit::money($c) : ($c < 0 ? '−' : '') . $cur . ' ' . number_format(abs($c) / 100, 2, '.', "\u{00A0}");
+        $fxNow = 1.0; // rand per unit, set below for a slip in another currency
 
         // Supplier
         $sid = (int)($in['supplier_id'] ?? 0);
@@ -604,18 +627,27 @@ final class RcBills
         if ($slip !== null && $slip > 0 && $calc['lines']) {
             $diff = $calc['total'] - $slip;
             if (abs($diff) > 2) {
-                $add('slip_total', 'warn', 'The bill comes to ' . RcKit::money($calc['total']) . ', the slip says ' . RcKit::money($slip),
-                     ($diff > 0 ? 'That is ' . RcKit::money($diff) . ' more' : 'That is ' . RcKit::money(-$diff) . ' less') . ' than the slip.',
-                     count($calc['lines']) === 1 ? ['fix' => ['op' => 'match_total', 'label' => 'Make it ' . RcKit::money($slip)]] : []);
+                $add('slip_total', 'warn', 'The bill comes to ' . $m($calc['total']) . ', the slip says ' . $m($slip),
+                     ($diff > 0 ? 'That is ' . $m($diff) . ' more' : 'That is ' . $m(-$diff) . ' less') . ' than the slip.',
+                     count($calc['lines']) === 1 ? ['fix' => ['op' => 'match_total', 'label' => 'Make it ' . $m($slip)]] : []);
             } elseif ($diff !== 0) {
-                $add('rounding', 'info', 'VAT rounding: ' . RcKit::money(abs($diff)) . ($diff > 0 ? ' over' : ' under') . ' the slip', 'VAT is rounded per line, as Finance posts it.');
+                $add('rounding', 'info', 'VAT rounding: ' . $m(abs($diff)) . ($diff > 0 ? ' over' : ' under') . ' the slip', 'VAT is rounded per line, as Finance posts it.');
             }
         }
 
-        // Currency
-        if (strtoupper((string)($in['currency'] ?? 'ZAR')) !== 'ZAR') {
-            $add('currency', 'block', 'This slip is in ' . strtoupper((string)$in['currency']), 'Finance books bills in rand — enter the rand amounts from your card or bank statement, then switch the currency to ZAR.',
-                 ['fix' => ['op' => 'zar', 'label' => 'It is in rand']]);
+        // Currency: another currency needs its rate to rand (typed, or saved in Finance for the slip's date)
+        if ($cur !== 'ZAR') {
+            $fx = self::slipRate($db, $companyId, $cur, $in, $issued);
+            if (!Currencies::isValid($cur)) {
+                $add('currency', 'block', 'Choose the currency of the slip', '', ['fix' => ['op' => 'zar', 'label' => 'It is in rand']]);
+            } elseif ($fx === null) {
+                $add('currency', 'block', "Enter the exchange rate for $cur", "How many rand one $cur was worth on the slip's date — from your card or bank statement. A rate saved in Finance → Settings → Exchange rates fills it in.",
+                     ['fix' => ['op' => 'zar', 'label' => 'It is in rand']]);
+            } elseif ($calc['total'] > 0) {
+                $fxNow = $fx;
+                $add('currency', 'info', "In $cur at R " . rtrim(rtrim(number_format($fx, 8, '.', ''), '0'), '.') . ' — ' . RcKit::money((int)round($calc['total'] * $fx)) . ' in the books',
+                     'Finance keeps the bill in ' . $cur . ' and books it in rand at this rate.');
+            }
         }
 
         // VAT
@@ -640,22 +672,23 @@ final class RcBills
             }
         }
 
-        // Purchase order
+        // Purchase order (orders and the limit are in rand)
         $poId = (int)($in['po_id'] ?? 0);
         $threshold = (int)round((float)$settings['require_po_over_amount'] * 100);
+        $randTotal = (int)round($calc['total'] * $fxNow);
         if ($poId) {
             $st = $db->prepare("SELECT po_number, total, supplier_id, status FROM purchase_orders WHERE id = ? AND company_id = ?");
             $st->execute([$poId, $companyId]);
             $po = $st->fetch(PDO::FETCH_ASSOC);
             if (!$po || ($sid && (int)$po['supplier_id'] !== $sid) || $po['status'] === 'cancelled') $add('po', 'block', 'That purchase order is not one of this supplier’s open orders');
-            elseif ((float)$po['total'] > 0 && $calc['total'] > 0) {
-                $var = abs($calc['total'] - (int)round((float)$po['total'] * 100)) / ((float)$po['total'] * 100) * 100;
+            elseif ((float)$po['total'] > 0 && $randTotal > 0) {
+                $var = abs($randTotal - (int)round((float)$po['total'] * 100)) / ((float)$po['total'] * 100) * 100;
                 if ($var > (float)$settings['variance_tolerance_pct']) {
                     $add('po_variance', 'warn', 'The bill differs from ' . $po['po_number'] . ' by ' . number_format($var, 1) . '%',
                          'The order is for ' . RcKit::money((int)round((float)$po['total'] * 100)) . '; your tolerance is ' . rtrim(rtrim(number_format((float)$settings['variance_tolerance_pct'], 2), '0'), '.') . '%.');
                 }
             }
-        } elseif ($threshold > 0 && $calc['total'] >= $threshold) {
+        } elseif ($threshold > 0 && $randTotal >= $threshold) {
             $hasPos = (int)$db->query("SELECT COUNT(*) FROM purchase_orders WHERE company_id = " . (int)$companyId)->fetchColumn() > 0;
             $add('po', $hasPos ? 'block' : 'warn', 'Bills of ' . RcKit::money($threshold) . ' or more need a purchase order',
                  $hasPos ? 'Choose the order this bill is for.' : 'No purchase orders exist yet — create them in Procurement, or change the limit in Receipts settings.',
@@ -666,15 +699,16 @@ final class RcBills
         if ($sup && $calc['lines']) {
             $pct = max(5.0, (float)$settings['line_variance_tolerance_pct']);
             $st = $db->prepare("SELECT AVG((bl.quantity * bl.unit_price - bl.discount) / NULLIF(bl.quantity, 0)), COUNT(*) FROM ap_bill_lines bl JOIN ap_bills b ON b.id = bl.bill_id
-                                 WHERE b.company_id = ? AND b.supplier_id = ? AND b.status IN ('posted','paid') AND b.id <> ? AND bl.item_description = ? AND b.issue_date >= ?");
+                                 WHERE b.company_id = ? AND b.supplier_id = ? AND b.status IN ('posted','paid') AND b.id <> ? AND bl.item_description = ? AND b.issue_date >= ?
+                                   AND COALESCE(b.currency, 'ZAR') = ?");
             foreach ($calc['lines'] as $l) {
                 if ($l['description'] === 'Item' || $l['qty'] <= 0) continue;
-                $st->execute([$companyId, $sid, $billId, $l['description'], date('Y-m-d', strtotime('-180 days'))]);
+                $st->execute([$companyId, $sid, $billId, $l['description'], date('Y-m-d', strtotime('-180 days')), $cur]);
                 [$avg, $n] = $st->fetch(PDO::FETCH_NUM);
                 $unit = $l['net_c'] / $l['qty'] / 100;
                 if ((int)$n > 0 && (float)$avg > 0 && $unit > (float)$avg * (1 + $pct / 100)) {
                     $add('spike', 'info', $l['description'] . ' costs ' . number_format(($unit / (float)$avg - 1) * 100, 0) . '% more than before',
-                         'Average ' . RcKit::money((int)round((float)$avg * 100)) . ' excl. VAT over the last six months, now ' . RcKit::money((int)round($unit * 100)) . '.');
+                         'Average ' . $m((int)round((float)$avg * 100)) . ' excl. VAT over the last six months, now ' . $m((int)round($unit * 100)) . '.');
                 }
             }
         }
@@ -806,9 +840,10 @@ final class RcBills
             if ($checks['blocked']) throw new RcBlocked('Sort out the checks marked in red before posting.', $checks['checks']);
             try {
                 FinPayables::postBill($db, $companyId, $userId, $role, $ctx['bill_id'], true);
-                $st = $db->prepare("SELECT total, journal_id FROM ap_bills WHERE id = ? AND company_id = ?");
+                $st = $db->prepare("SELECT * FROM ap_bills WHERE id = ? AND company_id = ?");
                 $st->execute([$ctx['bill_id'], $companyId]);
-                [$total, $journal] = $st->fetch(PDO::FETCH_NUM);
+                $billRow = $st->fetch(PDO::FETCH_ASSOC);
+                [$total, $journal] = [$billRow['total'], $billRow['journal_id']];
                 $ctx['journal_id'] = (int)$journal;
                 $paid = (array)($in['paid'] ?? []);
                 if (($paid['method'] ?? '') !== '') {
@@ -817,6 +852,8 @@ final class RcBills
                         'bank_account_id' => (int)($paid['bank_account_id'] ?? 0) ?: null, 'reference' => trim((string)($in['number'] ?? '')),
                         'notes' => 'Paid on the spot — receipt #' . $fileId, 'key' => 'rcpt-' . $fileId . '-' . $ctx['bill_id'],
                         'allocations' => [['bill_id' => $ctx['bill_id'], 'amount' => $total]],
+                        // paid on the spot in another currency: at the slip's rate unless one is typed for the payment
+                        'exchange_rate' => (string)($paid['exchange_rate'] ?? '') !== '' ? (string)$paid['exchange_rate'] : (string)($billRow['exchange_rate'] ?? ''),
                     ]);
                     $ctx['payment_id'] = (int)$pay['payment_id'];
                 }
@@ -890,7 +927,7 @@ final class RcBills
             }
         }
         $incl = !empty($in['incl']);
-        $calc = self::financeLines((array)($in['lines'] ?? []), $incl, $boardId);
+        $calc = self::financeLines((array)($in['lines'] ?? []), $incl, $boardId, self::standardRate($db, $companyId));
         if (!$calc['lines']) throw new RcProblem('Add at least one line — one line for the whole slip is fine.', 422);
         $slipVat = preg_replace('/\D/', '', (string)($in['vendor_vat'] ?? ''));
         $vat = preg_match('/^4\d{9}$/', $slipVat) ? $slipVat : '';
@@ -903,6 +940,9 @@ final class RcBills
             $billId = FinPayables::saveBill($db, $companyId, $userId, $role, [
                 'id' => (int)($row['b_id'] ?? 0), 'supplier_id' => $sid, 'number' => (string)($in['number'] ?? ''), 'vendor_vat' => $vat,
                 'issued' => (string)($in['issued'] ?? ''), 'due' => (string)($in['due'] ?? ''), 'notes' => (string)($in['notes'] ?? ''),
+                // a currency the slip reading got wrong is kept off the bill (the checks ask for it before posting)
+                'currency' => Currencies::isValid($slipCur = strtoupper(trim((string)($in['currency'] ?? '')))) ? $slipCur : 'ZAR',
+                'exchange_rate' => (string)($in['exchange_rate'] ?? ''), 'rate_later' => true,
                 'lines' => array_map(fn($l) => array_diff_key($l, ['net_c' => 1, 'vat_c' => 1]), $calc['lines']),
             ]);
         } catch (FinUserError $e) {
@@ -992,15 +1032,17 @@ final class RcBills
                 $alloc[(int)$l['project_board_id']][(int)$l['project_item_id']] = ($alloc[(int)$l['project_board_id']][(int)$l['project_item_id']] ?? 0.0) + $net;
             }
             if (!$alloc) return [];
-            $st = $db->prepare("SELECT b.vendor_invoice_number, a.name FROM ap_bills b LEFT JOIN crm_accounts a ON a.id = b.supplier_id AND a.company_id = b.company_id WHERE b.id = ? AND b.company_id = ?");
+            $st = $db->prepare("SELECT b.*, a.name FROM ap_bills b LEFT JOIN crm_accounts a ON a.id = b.supplier_id AND a.company_id = b.company_id WHERE b.id = ? AND b.company_id = ?");
             $st->execute([$billId, $companyId]);
             $b = $st->fetch(PDO::FETCH_ASSOC) ?: [];
+            // project costs in rand: a bill in another currency at its rate
+            [, $fx] = ApFx::of($b);
             $label = 'Bill ' . ((string)($b['vendor_invoice_number'] ?? '') !== '' ? $b['vendor_invoice_number'] : '#' . $billId) . (!empty($b['name']) ? ' · ' . $b['name'] : '');
             $items = new ItemRepo(ProjectLink::repo($db, $companyId, $userId, $role));
             foreach ($alloc as $boardId => $perItem) {
                 $col = ProjectLink::boardBelongs($db, $companyId, $boardId) ? self::costColumn($db, $companyId, $boardId) : null;
                 foreach ($perItem as $itemId => $amount) {
-                    $amount = round($amount, 2);
+                    $amount = round($amount * $fx, 2);
                     $entry = ['board_id' => $boardId, 'item_id' => $itemId, 'amount' => $amount, 'column' => null, 'url' => ProjectLink::itemUrl($boardId, $itemId)];
                     if (!ProjectLink::boardBelongs($db, $companyId, $boardId, $itemId)) { $out[] = $entry + ['status' => 'invalid']; continue; }
                     $reason = 'no_cost_column';

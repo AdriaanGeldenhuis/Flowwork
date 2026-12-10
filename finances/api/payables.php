@@ -11,9 +11,10 @@
 //   GET  ?op=aging&as_of=[&format=csv]
 //   GET  ?op=statement&supplier=&from=&to=[&format=csv]
 //   GET  ?op=match&supplier=             order / delivery / bill lines with what is left to match
-//   POST {op: bill_save, …, then?: post} · {op: bill_post, id} · {op: bill_delete, id}
-//        {op: pay, supplier_id, date, bank_account_id?, method, reference?, allocations[], key}
-//        {op: credit_save, …, then?: post} · {op: credit_post, id, allocations?} · {op: credit_allocate, id, allocations[]} · {op: credit_delete, id}
+//   GET  ?op=fx&currency=&date=[&list=1] the saved rate of a currency on a date (and every currency)
+//   POST {op: bill_save, …, currency?, exchange_rate?, rate_later?, then?: post} · {op: bill_post, id} · {op: bill_delete, id}
+//        {op: pay, supplier_id, date, bank_account_id?, method, reference?, allocations[], exchange_rate?, key}
+//        {op: credit_save, …, currency?, exchange_rate?, then?: post} · {op: credit_post, id, allocations?} · {op: credit_allocate, id, allocations[]} · {op: credit_delete, id}
 //        {op: match_apply, supplier_id, matches[]}
 require_once __DIR__ . '/_bootstrap.php';
 require_once __DIR__ . '/../lib/FinPayables.php';
@@ -77,6 +78,8 @@ if (!fin_is_post()) {
                 FinExport::csv('supplier-statement-' . preg_replace('/[^a-z0-9]+/i', '-', $s['supplier']['name']) . '-' . $to . '.csv', ['Date', 'Description', 'Reference', 'Paid / credited', 'Billed', 'Owing'], $rows);
             }
             fin_json($s);
+        case 'fx':
+            fin_json(FinPayables::fx($DB, $C, fin_str($_GET['currency'] ?? '', 3), Fin::ymd($_GET['date'] ?? '') ?: date('Y-m-d'), !empty($_GET['list'])));
         case 'match':
             fin_json(FinPayables::matchLines($DB, $C, fin_int($_GET['supplier'] ?? 0)));
     }

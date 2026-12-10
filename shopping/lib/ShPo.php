@@ -7,10 +7,19 @@
 // VAT number, the way Procurement adds VAT back on its lines.
 
 require_once dirname(__DIR__, 2) . '/finances/lib/Sequence.php';
+require_once dirname(__DIR__, 2) . '/finances/lib/TaxCodes.php';
 
 final class ShPo
 {
-    public const VAT_RATE = 15.0;
+    /** The company's standard VAT rate (Finance → Settings → VAT rates). */
+    public static function vatRate(PDO $db, int $companyId): float
+    {
+        try {
+            return (new TaxCodes($db, $companyId))->standardRatePercent();
+        } catch (Throwable $e) {
+            return 15.0;
+        }
+    }
 
     /** Suppliers in the CRM an order can go to. */
     public static function suppliers(PDO $db, int $companyId): array
@@ -32,7 +41,7 @@ final class ShPo
         $st->execute([$supplierId, $companyId]);
         $sup = $st->fetch(PDO::FETCH_ASSOC);
         if (!$sup) throw new ShProblem('Choose a supplier from the CRM.', 422);
-        $rate = trim((string)$sup['vat_no']) !== '' ? self::VAT_RATE : 0.0;
+        $rate = trim((string)$sup['vat_no']) !== '' ? self::vatRate($db, $companyId) : 0.0;
         $want = [];
         foreach ($lines as $l) {
             $id = is_array($l) ? (int)($l['id'] ?? 0) : 0;

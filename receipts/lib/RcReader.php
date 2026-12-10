@@ -112,13 +112,13 @@ TXT;
             }
         }
         if (self::usable($pdfText)) {
-            $f = RcParse::fields($pdfText);
+            $f = RcParse::fields($pdfText, null, self::vatRate($db, $companyId));
             return ['ok' => self::found($f), 'engine' => 'pdf-text', 'error' => self::found($f) ? null : ($aiError ?: 'Nothing recognisable in the PDF.'), 'fields' => $f, 'text' => $pdfText, 'account_code' => null];
         }
         if (self::canRun('tesseract')) {
             $text = self::ocr($path, $mime);
             if (self::usable($text)) {
-                $f = RcParse::fields($text);
+                $f = RcParse::fields($text, null, self::vatRate($db, $companyId));
                 return ['ok' => self::found($f), 'engine' => 'tesseract', 'error' => self::found($f) ? null : ($aiError ?: 'The slip could not be read clearly.'), 'fields' => $f, 'text' => $text, 'account_code' => null];
             }
             return self::fail('tesseract', $aiError ?: 'The slip could not be read clearly — a sharper, flatter photo helps.');
@@ -306,6 +306,17 @@ TXT;
     }
 
     // ------------------------------------------------------------ helpers
+
+    /** The company's standard VAT rate (Finance → Settings → VAT rates). */
+    private static function vatRate(PDO $db, int $companyId): float
+    {
+        try {
+            require_once dirname(__DIR__, 2) . '/finances/lib/TaxCodes.php';
+            return (new TaxCodes($db, $companyId))->standardRatePercent();
+        } catch (Throwable $e) {
+            return 15.0;
+        }
+    }
 
     private static function usable(string $text): bool
     {

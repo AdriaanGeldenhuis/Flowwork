@@ -49,11 +49,12 @@ final class CrmLinked
             return $out;
         }
         try {
+            $rate = self::billRate($db);
             $st = $db->prepare("SELECT b.supplier_id AS id,
-                    COALESCE(SUM(CASE WHEN b.status IN ('posted','paid') THEN GREATEST(b.total - COALESCE(pa.paid, 0) - COALESCE(vc.cred, 0), 0) END), 0) AS balance,
-                    COALESCE(SUM(CASE WHEN b.status IN ('posted','paid') AND b.due_date < CURDATE() THEN GREATEST(b.total - COALESCE(pa.paid, 0) - COALESCE(vc.cred, 0), 0) END), 0) AS overdue,
+                    COALESCE(SUM(CASE WHEN b.status IN ('posted','paid') THEN GREATEST(b.total - COALESCE(pa.paid, 0) - COALESCE(vc.cred, 0), 0) * $rate END), 0) AS balance,
+                    COALESCE(SUM(CASE WHEN b.status IN ('posted','paid') AND b.due_date < CURDATE() THEN GREATEST(b.total - COALESCE(pa.paid, 0) - COALESCE(vc.cred, 0), 0) * $rate END), 0) AS overdue,
                     SUM(b.status IN ('posted','paid') AND b.due_date < CURDATE() AND b.total - COALESCE(pa.paid, 0) - COALESCE(vc.cred, 0) > 0.004) AS overdue_count,
-                    COALESCE(SUM(CASE WHEN b.status IN ('approved','posted','paid') AND b.issue_date >= CURDATE() - INTERVAL 12 MONTH THEN b.total END), 0) AS billed12
+                    COALESCE(SUM(CASE WHEN b.status IN ('approved','posted','paid') AND b.issue_date >= CURDATE() - INTERVAL 12 MONTH THEN b.total * $rate END), 0) AS billed12
                   FROM ap_bills b
              LEFT JOIN (SELECT bill_id, SUM(amount) AS paid FROM ap_payment_allocations GROUP BY bill_id) pa ON pa.bill_id = b.id
              LEFT JOIN (SELECT bill_id, SUM(amount) AS cred FROM vendor_credit_allocations GROUP BY bill_id) vc ON vc.bill_id = b.id
@@ -80,7 +81,8 @@ final class CrmLinked
                         AND i.status IN ('sent','viewed','part-paid','overdue') AND i.balance_due > 0" . self::liveInvoice($db) . ")";
         }
         if (!self::hasTable($db, 'ap_bills')) return '0';
-        return "(SELECT COALESCE(SUM(b.total), 0) FROM ap_bills b WHERE b.company_id = $alias.company_id AND b.supplier_id = $alias.id AND b.status = 'posted')";
+        $rate = self::billRate($db);
+        return "(SELECT COALESCE(SUM(b.total * $rate), 0) FROM ap_bills b WHERE b.company_id = $alias.company_id AND b.supplier_id = $alias.id AND b.status = 'posted')";
     }
 
     public static function billedSql(PDO $db, string $type, string $alias = 'a'): string
@@ -92,7 +94,8 @@ final class CrmLinked
                         AND i.status NOT IN ('draft','cancelled') AND i.issue_date >= CURDATE() - INTERVAL 12 MONTH" . self::liveInvoice($db) . ")";
         }
         if (!self::hasTable($db, 'ap_bills')) return '0';
-        return "(SELECT COALESCE(SUM(b.total), 0) FROM ap_bills b WHERE b.company_id = $alias.company_id AND b.supplier_id = $alias.id
+        $rate = self::billRate($db);
+        return "(SELECT COALESCE(SUM(b.total * $rate), 0) FROM ap_bills b WHERE b.company_id = $alias.company_id AND b.supplier_id = $alias.id
                    AND b.status IN ('approved','posted','paid') AND b.issue_date >= CURDATE() - INTERVAL 12 MONTH)";
     }
 
@@ -124,8 +127,8 @@ final class CrmLinked
                     foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) if (isset($months[$r['ym']])) $months[$r['ym']]['paid'] = round((float)$r['t'], 2);
                 }
             } elseif (self::hasTable($db, 'ap_bills')) {
-                $st = $db->prepare("SELECT DATE_FORMAT(issue_date, '%Y-%m') ym, SUM(total) t FROM ap_bills
-                                     WHERE company_id = ? AND supplier_id = ? AND issue_date >= ? AND status IN ('approved','posted','paid') GROUP BY ym");
+                $st = $db->prepare("SELECT DATE_FORMAT(b.issue_date, '%Y-%m') ym, SUM(b.total * " . self::billRate($db) . ") t FROM ap_bills b
+                                     WHERE b.company_id = ? AND b.supplier_id = ? AND b.issue_date >= ? AND b.status IN ('approved','posted','paid') GROUP BY ym");
                 $st->execute([$companyId, $accountId, $start]);
                 foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) if (isset($months[$r['ym']])) $months[$r['ym']]['billed'] = round((float)$r['t'], 2);
             }
@@ -145,8 +148,8 @@ final class CrmLinked
                 $st = $db->prepare("SELECT COALESCE(SUM(i.total * $rate), 0) t, COUNT(*) n, MIN(i.issue_date) f, MAX(i.issue_date) l FROM invoices i
                                      WHERE i.company_id = ? AND i.customer_id = ? AND i.status NOT IN ('draft','cancelled')" . self::liveInvoice($db));
             } elseif (self::hasTable($db, 'ap_bills')) {
-                $st = $db->prepare("SELECT COALESCE(SUM(total), 0) t, COUNT(*) n, MIN(issue_date) f, MAX(issue_date) l FROM ap_bills
-                                     WHERE company_id = ? AND supplier_id = ? AND status IN ('approved','posted','paid')");
+                $st = $db->prepare("SELECT COALESCE(SUM(b.total * " . self::billRate($db) . "), 0) t, COUNT(*) n, MIN(b.issue_date) f, MAX(b.issue_date) l FROM ap_bills b
+                                     WHERE b.company_id = ? AND b.supplier_id = ? AND b.status IN ('approved','posted','paid')");
             } else {
                 return $out;
             }
@@ -302,6 +305,14 @@ final class CrmLinked
             }
         }
         return $n;
+    }
+
+    /** Rand per unit of a supplier bill (alias b): bills in another currency carry their rate. */
+    private static function billRate(PDO $db, string $alias = 'b'): string
+    {
+        static $has = null;
+        if ($has === null) $has = isset(CrmSchema::columns($db, 'ap_bills')['exchange_rate']);
+        return $has ? "(CASE WHEN COALESCE($alias.currency, 'ZAR') = 'ZAR' THEN 1 ELSE COALESCE(NULLIF($alias.exchange_rate, 0), 1) END)" : '1';
     }
 
     private static function invoiceRate(PDO $db): string

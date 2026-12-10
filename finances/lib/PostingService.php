@@ -23,6 +23,7 @@ require_once __DIR__ . '/PeriodService.php';
 require_once __DIR__ . '/InventoryService.php';
 require_once __DIR__ . '/ReversalService.php';
 require_once __DIR__ . '/Audit.php';
+require_once __DIR__ . '/ApFx.php';
 
 class PostingService
 {
@@ -366,7 +367,31 @@ class PostingService
         if ($currency === 'ZAR') {
             return '';
         }
-        return ' (' . $currency . ' @ ' . rtrim(rtrim(number_format($rate, 6, '.', ''), '0'), '.') . ')';
+        return ' (' . $currency . ' @ ' . rtrim(rtrim(number_format($rate, 8, '.', ''), '0'), '.') . ')';
+    }
+
+    /**
+     * Make translated lines add up to $target on $side: lines translated one
+     * by one can be a cent off the document translated as a whole, and the
+     * difference goes to the largest line. No-op for rand documents.
+     */
+    private function absorbFxRounding(array &$lines, float $target, string $side): void
+    {
+        if (!$lines) {
+            return;
+        }
+        $sum = 0.0;
+        $big = null;
+        foreach ($lines as $i => $l) {
+            $sum += (float)$l[$side];
+            if ($big === null || abs((float)$l[$side]) > abs((float)$lines[$big][$side])) {
+                $big = $i;
+            }
+        }
+        $diff = round($target - $sum, 2);
+        if (abs($diff) >= 0.005) {
+            $lines[$big][$side] = round((float)$lines[$big][$side] + $diff, 2);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1384,20 +1409,19 @@ class PostingService
     {
         $this->withTransaction(function () use ($billId, $allowRepost) {
             $stmt = $this->db->prepare(
-                "SELECT id, supplier_id, issue_date, vendor_invoice_number, subtotal, tax, total, journal_id, status, currency
-                   FROM ap_bills WHERE id = ? AND company_id = ? LIMIT 1 FOR UPDATE"
+                "SELECT * FROM ap_bills WHERE id = ? AND company_id = ? LIMIT 1 FOR UPDATE"
             );
             $stmt->execute([$billId, $this->companyId]);
             $bill = $stmt->fetch(PDO::FETCH_ASSOC);
             if (!$bill) {
                 throw new Exception('AP bill not found');
             }
-            // AP FX is unimplemented: this method posts the bill's face values as
-            // ZAR. A non-ZAR bill would mis-state the expense, AP control and
-            // input VAT, so refuse to post it (bill_create rejects it up front).
+            // A bill in another currency is posted in rand at its own rate
+            // (s25D); without a rate it cannot be translated, so it is refused.
             $billCurrency = strtoupper(trim((string)($bill['currency'] ?? 'ZAR'))) ?: 'ZAR';
-            if ($billCurrency !== 'ZAR') {
-                throw new Exception('Cannot post a ' . $billCurrency . ' bill — foreign-currency AP is not supported yet');
+            [$fxCurrency, $fxRate] = ApFx::of($bill);
+            if ($billCurrency !== 'ZAR' && $fxCurrency === 'ZAR') {
+                throw new Exception('Cannot post a ' . $billCurrency . ' bill without its exchange rate');
             }
             if ($bill['status'] === 'paid') {
                 throw new Exception('Bill is already paid — reposting a paid bill is not allowed');
@@ -1436,6 +1460,7 @@ class PostingService
             $journalLines = [];
             $pendingReceipts = [];
             $totalNetC = 0;
+            $toZar = fn(int $cents): float => round(($cents / 100) * $fxRate, 2);
             // VAT grouped by (tax_code_id, capital flag): a bill mixing a
             // fixed-asset line with consumables must split its input VAT
             // between VAT201 capital (Box 7-side) and other goods — a single
@@ -1451,7 +1476,7 @@ class PostingService
 
                 $invItemId = !empty($li['inventory_item_id']) ? (int)$li['inventory_item_id'] : null;
                 if ($invItemId) {
-                    $unitCost = $qty > 0 ? (($netC / 100) / $qty) : 0.0;
+                    $unitCost = $qty > 0 ? ($toZar($netC) / $qty) : 0.0;
                     $pendingReceipts[] = ['item_id' => $invItemId, 'qty' => $qty, 'unit_cost' => $unitCost];
                     $acctCode = $this->accounts->code('finance_inventory_account_id');
                 } else {
@@ -1471,7 +1496,7 @@ class PostingService
                 $journalLines[] = [
                     'account_code' => $acctCode,
                     'description'  => $li['item_description'] ?: ($invItemId ? 'Inventory purchase' : 'AP expense'),
-                    'debit'        => $netC / 100,
+                    'debit'        => $toZar($netC),
                     'credit'       => 0,
                     'project_id'   => $this->projectOfBoard($lineBoardId),
                     'board_id'     => $lineBoardId,
@@ -1488,12 +1513,19 @@ class PostingService
             }
 
             $totalVatC = array_sum($vatByCode);
+            // Payables carry the bill at ROUND(total × rate) (ApFx); translating
+            // line by line can differ by a cent, which goes to the largest
+            // line (never to VAT, which is the VAT on the bill at its rate).
+            $apZar = ApFx::docZar(($totalNetC + $totalVatC) / 100, $fxRate);
+            $vatZar = 0.0;
+            foreach ($vatByCode as $vatC) $vatZar += $toZar($vatC);
+            $this->absorbFxRounding($journalLines, round($apZar - $vatZar, 2), 'debit');
             foreach ($vatByCode as $key => $vatC) {
                 [$taxCodeId, $capital] = explode('|', $key);
                 $journalLines[] = [
                     'account_code' => $vatInCode,
-                    'description'  => 'VAT Input - ' . $reference,
-                    'debit'        => $vatC / 100,
+                    'description'  => 'VAT Input - ' . $reference . $this->fxNote($fxCurrency, $fxRate),
+                    'debit'        => $toZar($vatC),
                     'credit'       => 0,
                     'supplier_id'  => $supplierId,
                     'tax_code_id'  => (int)$taxCodeId ?: null,
@@ -1502,9 +1534,9 @@ class PostingService
             }
             $journalLines[] = [
                 'account_code' => $apCode,
-                'description'  => 'Accounts Payable - ' . ($bill['vendor_invoice_number'] ?: ''),
+                'description'  => 'Accounts Payable - ' . ($bill['vendor_invoice_number'] ?: '') . $this->fxNote($fxCurrency, $fxRate),
                 'debit'        => 0,
-                'credit'       => ($totalNetC + $totalVatC) / 100,
+                'credit'       => $apZar,
                 'supplier_id'  => $supplierId,
             ];
 
@@ -1569,7 +1601,7 @@ class PostingService
             }
 
             $stmt = $this->db->prepare(
-                "SELECT apa.amount, apa.bill_id, b.supplier_id, b.vendor_invoice_number
+                "SELECT b.*, apa.id AS allocation_id, apa.amount, apa.bill_id
                    FROM ap_payment_allocations apa
                    JOIN ap_bills b ON b.id = apa.bill_id
                   WHERE apa.ap_payment_id = ?"
@@ -1584,28 +1616,61 @@ class PostingService
             $apCode = $this->accounts->code('finance_ap_account_id');
             $reference = $payment['reference'] ?: ('APPAY' . $paymentId);
 
+            // Payables are relieved at each bill's own rate (ApFx::share); the
+            // bank pays out at the payment-date rate when one was captured, and
+            // the difference is realised FX gain/loss (s24I / s25D) — the
+            // mirror of postCustomerPayment.
             $journalLines = [];
-            $total = 0.0;
+            $apZar = 0.0;
+            $docTotal = 0.0;
+            $foreign = null;
             foreach ($allocs as $al) {
-                $amt = round((float)$al['amount'], 2);
-                $total += $amt;
+                [$cur, $rate] = ApFx::of($al);
+                if ($cur !== 'ZAR') {
+                    $foreign = $cur;
+                }
+                $amt = $cur === 'ZAR'
+                    ? round((float)$al['amount'], 2)
+                    : ApFx::share((float)$al['total'], $rate, ApFx::billAllocations($this->db, (int)$al['bill_id'], $paymentId), 'p' . $al['allocation_id']);
+                $docTotal += (float)$al['amount'];
+                $apZar += $amt;
                 $journalLines[] = [
                     'account_code' => $apCode,
-                    'description'  => 'Accounts Payable',
+                    'description'  => 'Accounts Payable' . $this->fxNote($cur, $rate),
                     'debit'        => $amt,
                     'credit'       => 0,
                     'supplier_id'  => $al['supplier_id'],
                     'reference'    => $al['vendor_invoice_number'] ?: $reference,
                 ];
             }
+            $paymentRate = (float)($payment['exchange_rate'] ?? 0);
+            $bankZar = ($foreign !== null && $paymentRate > 0) ? round($docTotal * $paymentRate, 2) : round($apZar, 2);
             array_unshift($journalLines, [
                 'account_code' => $bankCode,
-                'description'  => 'Bank',
+                'description'  => 'Bank' . ($foreign !== null && $paymentRate > 0 ? $this->fxNote($foreign, $paymentRate) : ''),
                 'debit'        => 0,
-                'credit'       => round($total, 2),
+                'credit'       => $bankZar,
                 'supplier_id'  => $payment['supplier_id'] ?: null,
                 'reference'    => $reference,
             ]);
+            $fxDiff = round($apZar - $bankZar, 2);
+            if (abs($fxDiff) >= 0.01) {
+                $journalLines[] = $fxDiff > 0
+                    ? [
+                        'account_code' => $this->accounts->code('finance_fx_gain_account_id'),
+                        'description'  => 'Realised FX gain on supplier payment',
+                        'debit'        => 0,
+                        'credit'       => $fxDiff,
+                        'supplier_id'  => $payment['supplier_id'] ?: null,
+                    ]
+                    : [
+                        'account_code' => $this->accounts->code('finance_fx_loss_account_id'),
+                        'description'  => 'Realised FX loss on supplier payment',
+                        'debit'        => -$fxDiff,
+                        'credit'       => 0,
+                        'supplier_id'  => $payment['supplier_id'] ?: null,
+                    ];
+            }
 
             $journalId = $this->insertJournal([
                 'entry_date'  => $entryDate,
@@ -1683,6 +1748,9 @@ class PostingService
             $vatInCode = $this->accounts->code('finance_vat_input_account_id');
             $supplierId = (int)$credit['supplier_id'];
             $reference = $credit['credit_number'];
+            // in rand at the credit's own rate, like postApBill
+            [$fxCurrency, $fxRate] = ApFx::of($credit);
+            $toZar = fn(int $cents): float => round(($cents / 100) * $fxRate, 2);
 
             $journalLines = [];
             $totalNetC = 0;
@@ -1707,7 +1775,7 @@ class PostingService
                     'account_code' => $acctCode,
                     'description'  => $li['item_description'] ?: 'Vendor credit',
                     'debit'        => 0,
-                    'credit'       => $netC / 100,
+                    'credit'       => $toZar($netC),
                     'supplier_id'  => $supplierId,
                     'reference'    => $reference,
                     'tax_code_id'  => $lineTaxCodeId,
@@ -1720,13 +1788,17 @@ class PostingService
                 }
             }
             $totalVatC = array_sum($vatByCode);
+            $apZar = ApFx::docZar(($totalNetC + $totalVatC) / 100, $fxRate);
+            $vatZar = 0.0;
+            foreach ($vatByCode as $vatC) $vatZar += $toZar($vatC);
+            $this->absorbFxRounding($journalLines, round($apZar - $vatZar, 2), 'credit');
             foreach ($vatByCode as $key => $vatC) {
                 [$taxCodeId, $capital] = explode('|', $key);
                 $journalLines[] = [
                     'account_code' => $vatInCode,
-                    'description'  => 'VAT Input (Vendor Credit)',
+                    'description'  => 'VAT Input (Vendor Credit)' . $this->fxNote($fxCurrency, $fxRate),
                     'debit'        => 0,
-                    'credit'       => $vatC / 100,
+                    'credit'       => $toZar($vatC),
                     'supplier_id'  => $supplierId,
                     'reference'    => $reference,
                     'tax_code_id'  => (int)$taxCodeId ?: null,
@@ -1735,8 +1807,8 @@ class PostingService
             }
             $journalLines[] = [
                 'account_code' => $apCode,
-                'description'  => 'Accounts Payable',
-                'debit'        => ($totalNetC + $totalVatC) / 100,
+                'description'  => 'Accounts Payable' . $this->fxNote($fxCurrency, $fxRate),
+                'debit'        => $apZar,
                 'credit'       => 0,
                 'supplier_id'  => $supplierId,
                 'reference'    => $reference,
@@ -1760,6 +1832,79 @@ class PostingService
             Audit::log('vendor_credit_status_change', [
                 'credit_id' => $creditId, 'from' => $oldStatus, 'to' => 'applied', 'journal_id' => $journalId,
             ], 'vendor_credit', $creditId, $this->companyId, $this->userId);
+        });
+    }
+
+    /**
+     * A supplier credit in another currency applied to a bill: the credit
+     * took its share off payables at the credit's rate, the bill is relieved
+     * at the bill's rate (ApFx::share on both sides). The difference is
+     * realised FX gain/loss, posted on the day the credit is applied. Nothing
+     * is posted when the two agree (always so for rand documents).
+     */
+    public function postVendorCreditFx(int $allocationId): ?int
+    {
+        return $this->withTransaction(function () use ($allocationId) {
+            $stmt = $this->db->prepare(
+                "SELECT vca.id, vca.bill_id, vca.credit_id, vca.amount, DATE(vca.created_at) d
+                   FROM vendor_credit_allocations vca
+                   JOIN vendor_credits vc ON vc.id = vca.credit_id
+                  WHERE vca.id = ? AND vc.company_id = ? LIMIT 1"
+            );
+            $stmt->execute([$allocationId, $this->companyId]);
+            $al = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$al) {
+                throw new Exception('Credit allocation not found');
+            }
+            $stmt = $this->db->prepare("SELECT * FROM ap_bills WHERE id = ? AND company_id = ? LIMIT 1");
+            $stmt->execute([(int)$al['bill_id'], $this->companyId]);
+            $bill = $stmt->fetch(PDO::FETCH_ASSOC);
+            $stmt = $this->db->prepare("SELECT * FROM vendor_credits WHERE id = ? AND company_id = ? LIMIT 1");
+            $stmt->execute([(int)$al['credit_id'], $this->companyId]);
+            $credit = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$bill || !$credit) {
+                throw new Exception('Credit allocation not found');
+            }
+            [$billCur, $billRate] = ApFx::of($bill);
+            [$creditCur, $creditRate] = ApFx::of($credit);
+            if ($billCur === 'ZAR' && $creditCur === 'ZAR') {
+                return null;
+            }
+            $key = 'c' . $allocationId;
+            $billShare = ApFx::share((float)$bill['total'], $billRate, ApFx::billAllocations($this->db, (int)$bill['id']), $key);
+            $creditShare = ApFx::share((float)$credit['total'], $creditRate, ApFx::creditAllocations($this->db, (int)$credit['id']), $key);
+            $diff = round($creditShare - $billShare, 2);
+            if (abs($diff) < 0.005) {
+                return null;
+            }
+            $entryDate = $al['d'] ?: date('Y-m-d');
+            if ($this->periodService->isLocked($entryDate)) {
+                throw new Exception('Cannot post to locked period (' . $entryDate . ')');
+            }
+            $apCode = $this->accounts->code('finance_ap_account_id');
+            $supplierId = (int)$bill['supplier_id'];
+            $reference = $credit['credit_number'];
+            $billRef = $bill['vendor_invoice_number'] ?: ('BILL' . $bill['id']);
+            // credit worth more in rand than the part of the bill it settles: payables
+            // were reduced too far (Cr AP) and the difference is a loss; less: a gain.
+            $lines = $diff > 0
+                ? [
+                    ['account_code' => $apCode, 'description' => 'Accounts Payable - ' . $billRef, 'debit' => 0, 'credit' => $diff, 'supplier_id' => $supplierId, 'reference' => $billRef],
+                    ['account_code' => $this->accounts->code('finance_fx_loss_account_id'), 'description' => 'Realised FX loss on supplier credit', 'debit' => $diff, 'credit' => 0, 'supplier_id' => $supplierId],
+                ]
+                : [
+                    ['account_code' => $apCode, 'description' => 'Accounts Payable - ' . $billRef, 'debit' => -$diff, 'credit' => 0, 'supplier_id' => $supplierId, 'reference' => $billRef],
+                    ['account_code' => $this->accounts->code('finance_fx_gain_account_id'), 'description' => 'Realised FX gain on supplier credit', 'debit' => 0, 'credit' => -$diff, 'supplier_id' => $supplierId],
+                ];
+            return $this->insertJournal([
+                'entry_date'  => $entryDate,
+                'reference'   => $reference,
+                'description' => 'FX on supplier credit ' . $reference . ' applied to ' . $billRef,
+                'ref_type'    => 'vendor_credit_fx',
+                'ref_id'      => $allocationId,
+                'source_type' => 'vendor_credit_fx',
+                'source_id'   => $allocationId,
+            ], $lines);
         });
     }
 

@@ -12,15 +12,20 @@
 //     bank lines (files live in storage/finance/<company>/, never served
 //     directly),
 //   - an index on audit_log by entity (each journal shows its own trail),
+//   - foreign-currency supplier documents: a rate on bills, a currency and
+//     rate on supplier credits, a currency on supplier payments, and every
+//     exchange-rate column widened to 8 decimals (a rand per unit of a weak
+//     currency, e.g. 0.00071234 for the dong, keeps its precision),
 //   - deny-all guards on the private folders (the deploy does not copy
 //     /uploads or /storage, so they are written here on the server).
 // It never drops or rewrites a column, a table or a posted row.
-// Mirrors Migrations/2026-10-19-finance-overhaul.sql.
+// Mirrors Migrations/2026-10-19-finance-overhaul.sql and
+// Migrations/2026-12-10-finance-currencies.sql.
 // Runs once per SCHEMA_VERSION (a marker file under storage/finance/).
 
 final class FinSchema
 {
-    public const SCHEMA_VERSION = '2026-10-19-2';
+    public const SCHEMA_VERSION = '2026-12-10-1';
 
     private static bool $done = false;
 
@@ -42,7 +47,7 @@ final class FinSchema
             clearstatcache();
             if ($marker !== null && is_file($marker)) return;
             $ok = true;
-            foreach (['createTables' => true, 'addIndexes' => false, 'protectFiles' => false] as $step => $required) {
+            foreach (['createTables' => true, 'addCurrencyColumns' => true, 'addIndexes' => false, 'protectFiles' => false] as $step => $required) {
                 try {
                     self::$step($db);
                 } catch (Throwable $e) {
@@ -131,6 +136,41 @@ final class FinSchema
             KEY `idx_fin_att_entity` (`company_id`, `entity`, `entity_id`),
             UNIQUE KEY `uq_fin_att_stored` (`stored_name`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+    }
+
+    /**
+     * Supplier bills, credits and payments in any currency (the books stay in
+     * rand): ap_bills.exchange_rate, vendor_credits.currency + exchange_rate,
+     * ap_payments.currency. Exchange-rate columns go to DECIMAL(18,8). Only
+     * adds or widens; nothing is narrowed or dropped.
+     */
+    private static function addCurrencyColumns(PDO $db): void
+    {
+        $add = [
+            'ap_bills'       => ['exchange_rate' => "DECIMAL(18,8) NULL DEFAULT NULL AFTER `currency`"],
+            'vendor_credits' => ['currency' => "CHAR(3) NOT NULL DEFAULT 'ZAR' AFTER `supplier_id`", 'exchange_rate' => "DECIMAL(18,8) NULL DEFAULT NULL AFTER `currency`"],
+            'ap_payments'    => ['currency' => "CHAR(3) NOT NULL DEFAULT 'ZAR' AFTER `amount`"],
+        ];
+        foreach ($add as $table => $cols) {
+            $have = self::columns($db, $table);
+            if (!$have) continue; // table not on this install
+            foreach ($cols as $col => $def) {
+                if (!isset($have[$col])) $db->exec("ALTER TABLE `$table` ADD COLUMN `$col` $def");
+            }
+        }
+        foreach (['ap_bills' => 'exchange_rate', 'vendor_credits' => 'exchange_rate', 'ap_payments' => 'exchange_rate', 'payments' => 'exchange_rate',
+                  'invoices' => 'exchange_rate', 'quotes' => 'exchange_rate', 'credit_notes' => 'exchange_rate', 'gl_exchange_rates' => 'rate_to_zar'] as $table => $col) {
+            try {
+                $st = $db->query("SHOW COLUMNS FROM `$table` LIKE '$col'");
+                $c = $st ? $st->fetch(PDO::FETCH_ASSOC) : null;
+            } catch (Throwable $e) {
+                continue;
+            }
+            if (!$c || !preg_match('/^decimal\((\d+),(\d+)\)/i', (string)$c['Type'], $m) || ((int)$m[2] >= 8 && (int)$m[1] - (int)$m[2] >= 10)) continue;
+            $null = strtoupper((string)$c['Null']) === 'YES' ? 'NULL' : 'NOT NULL';
+            $default = $c['Default'] === null ? ($null === 'NULL' ? ' DEFAULT NULL' : '') : ' DEFAULT ' . $db->quote((string)$c['Default']);
+            $db->exec("ALTER TABLE `$table` MODIFY `$col` DECIMAL(18,8) $null$default");
+        }
     }
 
     /** The journal audit trail is read per journal: index audit_log by entity (online ALTER on InnoDB). */

@@ -21,7 +21,8 @@ final class RcParse
      * @return array{vendor_name:?string, vendor_vat:?string, invoice_number:?string, invoice_date:?string, due_date:?string,
      *               currency:string, subtotal:?float, tax:?float, total:?float, prices_include_vat:?bool, lines:array, confidence:float}
      */
-    public static function fields(string $text, ?string $today = null): array
+    /** $vatRate: the company's standard rate, used only when a slip says "VAT inclusive" and gives no VAT amount. */
+    public static function fields(string $text, ?string $today = null, float $vatRate = 15.0): array
     {
         $today = $today ?: date('Y-m-d');
         $text = str_replace(["\r\n", "\r", "\t", "\u{00A0}"], ["\n", "\n", ' ', ' '], $text);
@@ -48,7 +49,7 @@ final class RcParse
         elseif ($t !== null && $s !== null && $v === null && $s <= $t) $out['tax'] = round($t - $s, 2);
         elseif ($t === null && $s !== null && $v !== null) $out['total'] = round($s + $v, 2);
         elseif ($t !== null && $s === null && $v === null && preg_match('/\bincl(usive|\.)?\s*(of\s*)?vat\b|\bvat\s*incl/i', $text)) {
-            $out['tax'] = round($t * 15 / 115, 2);
+            $out['tax'] = $vatRate > 0 ? round($t * $vatRate / (100 + $vatRate), 2) : 0.0;
             $out['subtotal'] = round($t - $out['tax'], 2);
         }
         if ($out['subtotal'] !== null && $out['tax'] !== null && $out['total'] !== null && abs($out['subtotal'] + $out['tax'] - $out['total']) > 0.05) {

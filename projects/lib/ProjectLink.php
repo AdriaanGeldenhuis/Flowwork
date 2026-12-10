@@ -383,7 +383,10 @@ final class ProjectLink
         } catch (Throwable $e) { error_log('[projects] financials gl: ' . $e->getMessage()); }
         try {
             if ($boards && $fin) {
-                $st = $db->prepare("SELECT COALESCE(SUM(l.line_total), 0) FROM ap_bill_lines l JOIN ap_bills b ON b.id = l.bill_id
+                // in rand: a draft bill in another currency at its rate
+                $fx = $db->query("SHOW COLUMNS FROM ap_bills LIKE 'exchange_rate'")->fetch()
+                    ? "(CASE WHEN COALESCE(b.currency, 'ZAR') = 'ZAR' THEN 1 ELSE COALESCE(NULLIF(b.exchange_rate, 0), 1) END)" : '1';
+                $st = $db->prepare("SELECT COALESCE(SUM(l.line_total * $fx), 0) FROM ap_bill_lines l JOIN ap_bills b ON b.id = l.bill_id
                                      WHERE b.company_id = ? AND l.project_board_id IN ($boardIn) AND b.status IN ('draft','review','approved')");
                 $st->execute([$co]);
                 $out['committed'] = (float)$st->fetchColumn();

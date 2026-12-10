@@ -32,6 +32,80 @@
     return left / 100;
   }
 
+  // ------------------------------------------- other currencies (payables)
+  // A bill, supplier credit or payment can be in any currency, with its rate
+  // to rand (rand for 1 unit). The rate saved under Settings → Exchange rates
+  // for the document date fills in until one is typed.
+  const fxOn = () => !!((BOOT.config || {}).modules || {}).currencies;
+  let CURS = null;
+  function currencyList() {
+    if (!CURS) CURS = api.get('payables.php', { op: 'fx', list: 1 }).then((r) => r.currencies || []).catch((e) => { CURS = null; throw e; });
+    return CURS;
+  }
+  /** A rate as typed back into a field: every digit that is stored (8 decimals), no trailing zeros. */
+  const rateVal = (v) => (Number(v) > 0 ? String(Number(Number(v).toFixed(8))) : '');
+  /** A rate to read: 18.2534, 0.00068412, 1462.5 */
+  const rateFmt = (v) => (!(v > 0) ? '—' : v >= 100 ? F.group(Math.round(v * 100) / 100) : v >= 1 ? String(Math.round(v * 10000) / 10000) : String(Number(Number(v).toPrecision(5))));
+  function currencyOptions(list, sel) {
+    sel = sel || 'ZAR';
+    const o = (x) => `<option value="${esc(x.code)}"${x.code === sel ? ' selected' : ''}>${esc(x.code)} — ${esc(x.name)}</option>`;
+    const known = sel === 'ZAR' || list.some((x) => x.code === sel);
+    return `<option value="ZAR"${sel === 'ZAR' ? ' selected' : ''}>ZAR — South African rand</option>${known ? '' : `<option value="${esc(sel)}" selected>${esc(sel)}</option>`}
+      ${list.filter((x) => x.pinned).map(o).join('')}<option disabled>──────────</option>${list.filter((x) => !x.pinned).map(o).join('')}`;
+  }
+  /** Currency and rate fields for a document form ('' when foreign currencies are off and the document is in rand). */
+  function fxFields(id, list, c, rate) {
+    c = c || 'ZAR';
+    if (!fxOn() && c === 'ZAR') return '';
+    return `<div class="field"><label class="label" for="${id}C">Currency</label><select class="select" id="${id}C" name="currency">${currencyOptions(list, c)}</select></div>
+      <div class="field" data-fxrate${c === 'ZAR' ? ' hidden' : ''}><label class="label" for="${id}R"><span data-fxlab>Rand for 1 ${esc(c)}</span></label>
+        <input class="input fwf-amount" id="${id}R" name="exchange_rate" inputmode="decimal" autocomplete="off" placeholder="e.g. 18.25" value="${esc(rateVal(rate))}"><div class="fwf-hint" data-fxhint aria-live="polite"></div></div>`;
+  }
+  /**
+   * Wires the fields of fxFields(): the rate shows for another currency, is
+   * filled with the saved rate for the date until one is typed, and its hint
+   * says what the total comes to in rand. total() is in the document currency.
+   */
+  function bindFx(root, dateIn, total, onCurrency) {
+    const sel = $('[name=currency]', root), rate = $('[name=exchange_rate]', root);
+    if (!sel || !rate) return { cur: () => 'ZAR', rate: () => '', hint: () => {}, set: () => {} };
+    const box = rate.closest('[data-fxrate]'), hintEl = $('[data-fxhint]', box);
+    let seq = 0;
+    rate.dataset.auto = rate.value ? '' : '1';
+    const val = () => { const v = parseFloat(String(rate.value).replace(/[\sR]/g, '').replace(/^(\d+),(\d+)$/, '$1.$2')); return v > 0 ? v : 0; };
+    const hint = () => {
+      const c = sel.value, r = val(), t = total ? total() : 0;
+      hintEl.textContent = c === 'ZAR' ? '' : !r ? `No ${c} rate is saved for this date. Type it in, or save one under Settings → Exchange rates.`
+        : t ? `${cur(t, c)} is ${money(Math.round(t * r * 100) / 100)} in the books` : `1 ${c} = R ${rateFmt(r)}`;
+    };
+    const lookup = async () => {
+      const c = sel.value;
+      if (c === 'ZAR' || !rate.dataset.auto) { hint(); return; }
+      const n = ++seq;
+      try {
+        const r = await api.get('payables.php', { op: 'fx', currency: c, date: (dateIn && dateIn.value) || BOOT.today });
+        if (n !== seq || sel.value !== c || !rate.dataset.auto) return;
+        rate.value = rateVal(r.rate);
+      } catch (e) { /* the rate can still be typed */ }
+      hint();
+    };
+    const set = (c) => {
+      if (![...sel.options].some((o) => o.value === c)) sel.insertAdjacentHTML('beforeend', `<option value="${esc(c)}">${esc(c)}</option>`);
+      sel.value = c;
+      box.hidden = c === 'ZAR';
+      $('[data-fxlab]', box).textContent = `Rand for 1 ${c}`;
+      rate.value = '';
+      rate.dataset.auto = '1';
+      if (onCurrency) onCurrency(c);
+      lookup();
+    };
+    sel.addEventListener('change', () => set(sel.value));
+    rate.addEventListener('input', () => { rate.dataset.auto = rate.value.trim() ? '' : '1'; hint(); });
+    if (dateIn) dateIn.addEventListener('change', lookup);
+    if (sel.value !== 'ZAR' && !rate.value) lookup(); else hint();
+    return { cur: () => sel.value, rate: () => (sel.value === 'ZAR' ? '' : rate.value.trim()), hint, set };
+  }
+
   // ======================================================== receivables
   async function renderReceivables(ctx) {
     const p = ctx.param;
@@ -154,7 +228,7 @@
     const d = await api.get(ar ? 'receivables.php' : 'payables.php', { op: 'statement', [party]: id, from, to });
     if (!ctx.isCurrent()) return;
     const who = ar ? d.customer : d.supplier;
-    const c = ar ? d.currency : 'ZAR';
+    const c = d.currency || 'ZAR';
     const amt = (v) => (c === 'ZAR' ? money(v) : c + ' ' + F.group(v));
     const ag = d.aging;
     A.el.view.innerHTML = `<div class="fwf-page fwf-page--narrow"><div class="fwf-report">
@@ -349,11 +423,11 @@
         <td class="fwf-nowrap"><b>${esc(r.number)}</b>${r.files ? ` <small class="fwf-muted">${icon('clip', 'i--xs')}${r.files}</small>` : ''}</td>
         <td><div class="fwf-cell2"><b>${esc(r.supplier)}</b><small>${r.from_receipts ? 'from Receipts' : ''}</small></div></td>
         <td class="fwf-nowrap hide-narrow">${esc(fmtDate(r.issued, 'always'))}</td><td class="fwf-nowrap">${['draft', 'paid'].includes(r.status) ? (r.due ? esc(fmtDate(r.due, 'always')) : '—') : dueCell(r.due, r.days_late)}</td>
-        <td>${pill(r.status)}</td><td class="r"><b>${esc(money(r.balance))}</b></td>
+        <td>${pill(r.status)}</td><td class="r"><b>${esc(cur(r.balance, r.currency))}</b>${r.currency !== 'ZAR' && r.status !== 'draft' ? `<div class="fwf-muted" style="font-size:11px">${esc(money(r.balance * r.rate))}</div>` : ''}</td>
         <td class="r">${can('write') && ['posted', 'overdue'].includes(r.status) && r.balance > 0 ? `<button class="fwf-mini" type="button" data-pay="${r.id}" data-sup="${r.supplier_id}">${icon('if-cash')}Pay</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
       <div class="fwf-cards">${rows.map((r) => `<div class="fwf-card" data-open="${r.id}" tabindex="0"><span class="fwf-type">${icon('if-out')}</span>
         <span class="fwf-card__text"><b>${esc(r.number)} · ${esc(r.supplier)}</b><small>${r.days_late ? esc(r.days_late + ' days late') : r.due ? 'Due ' + esc(fmtDate(r.due)) : esc(fmtDate(r.issued))}</small></span>
-        <span class="fwf-card__side">${esc(money(r.balance))}${pill(r.status)}</span></div>`).join('')}</div>
+        <span class="fwf-card__side">${esc(cur(r.balance, r.currency))}${pill(r.status)}</span></div>`).join('')}</div>
       ${A.pager(d.page, d.per, d.total)}`
       : F.emptyState(status === 'open' || status === 'overdue' ? 'if-approve' : 'if-out', status === 'open' ? 'Nothing to pay' : status === 'overdue' ? 'Nothing is late' : 'No ' + lower('bills') + ' here',
         status === 'draft' ? 'Bills captured in Receipts or saved as drafts wait here until they are posted.' : 'Capture supplier invoices here, post them, then pay them in one go.',
@@ -374,7 +448,7 @@
     A.el.view.innerHTML = d.rows.length ? `<div class="fwf-sum"><span><b>${d.total}</b> payment(s)</span><span>Total <b>${esc(money(d.sum))}</b></span></div>
       <div class="fwf-table-wrap"><table class="fwf-table"><thead><tr><th>Date</th><th>${esc(L('supplier'))}</th><th class="hide-narrow">${esc(L('bills'))}</th><th class="hide-narrow">From</th><th>Reference</th><th class="r">Amount</th><th></th></tr></thead>
       <tbody>${d.rows.map((r) => `<tr><td class="fwf-nowrap">${esc(fmtDate(r.date, 'always'))}</td><td><b>${esc(r.supplier)}</b></td><td class="hide-narrow">${esc(r.bills)}</td>
-        <td class="hide-narrow">${esc(r.bank || 'default bank')} · ${esc(r.method.toUpperCase())}</td><td>${esc(r.reference)}</td><td class="r"><b>${esc(money(r.amount))}</b></td>
+        <td class="hide-narrow">${esc(r.bank || 'default bank')} · ${esc(r.method.toUpperCase())}</td><td>${esc(r.reference)}</td><td class="r"><b>${esc(cur(r.amount, r.currency))}</b></td>
         <td class="r">${r.journal_id ? `<a class="fwf-mini" href="#journals?id=${r.journal_id}" data-j="${r.journal_id}">#${r.journal_id}</a>` : ''}</td></tr>`).join('')}</tbody></table></div>${A.pager(d.page, d.per, d.total)}`
       : F.emptyState('if-cash', 'No payments yet', 'Payments to suppliers show here with the bills they settled.');
     A.bindPager(A.el.view);
@@ -387,7 +461,7 @@
     if (!ctx.isCurrent()) return;
     A.el.view.innerHTML = d.rows.length ? `<div class="fwf-table-wrap"><table class="fwf-table"><thead><tr><th>Credit note</th><th>${esc(L('supplier'))}</th><th>Date</th><th>Status</th><th class="r">Total</th><th class="r">Left to apply</th></tr></thead>
       <tbody>${d.rows.map((r) => `<tr class="fwf-row" tabindex="0" data-open="${r.id}"><td><b>${esc(r.number)}</b></td><td>${esc(r.supplier)}</td><td class="fwf-nowrap">${esc(fmtDate(r.date, 'always'))}</td>
-        <td>${pill(r.status)}</td><td class="r">${esc(money(r.total))}</td><td class="r">${r.posted && r.remaining > 0 ? `<b>${esc(money(r.remaining))}</b>` : '—'}</td></tr>`).join('')}</tbody></table></div>`
+        <td>${pill(r.status)}</td><td class="r">${esc(cur(r.total, r.currency))}</td><td class="r">${r.posted && r.remaining > 0 ? `<b>${esc(cur(r.remaining, r.currency))}</b>` : '—'}</td></tr>`).join('')}</tbody></table></div>`
       : F.emptyState('if-credit', 'No supplier credit notes', 'When a supplier credits you (a return, a discount or a mistake), capture the credit note here and apply it to their bills.',
         can('write') ? `<button class="btn btn--primary" type="button" data-newcr>${icon('plus')}New credit note</button>` : '');
     A.bindRows(A.el.view, (id) => openCredit(+id));
@@ -418,6 +492,9 @@
   }
   function paintBill(s, d) {
     const b = d.bill;
+    const c = b.currency || 'ZAR';
+    const m = (v) => cur(v, c);
+    const inRand = c !== 'ZAR' && b.exchange_rate ? ' (' + money(b.total_zar) + ')' : '';
     const refresh = async (msg) => { if (msg) toast(msg); try { paintBill(s, await api.get('payables.php', { op: 'bill', id: b.id })); } catch (e) { toastError(e); } after(); };
     $('h2', s).textContent = `${b.number} · ${b.supplier}`;
     $('.fwf-eyebrow', s).textContent = `${L('bill')} · ${fmtDate(b.issued, 'always')}`;
@@ -431,15 +508,17 @@
     $('.fwf-sheet__body', s).innerHTML = `
       ${b.post_in_receipts ? `<div class="fwf-banner fwf-banner--info">${icon('i-receipt')}<span>Made from a receipt. It is posted from Receipts, beside the slip, where its checks run and a payment made on the spot is recorded with it.</span></div>`
         : b.raw_status === 'review' ? `<div class="fwf-banner fwf-banner--info">${icon('i-receipt')}<span>Captured from a receipt or invoice in Receipts. Check the lines and accounts, then post it.</span></div>` : ''}
-      ${b.editable ? `<div class="fwf-banner fwf-banner--warn">${icon('info')}<span>Not in the books yet. Posting puts ${esc(money(b.total))} on the ${esc(lower('supplier'))}'s account and the expense and ${esc(L('vat'))} accounts.</span></div>` : ''}
+      ${b.editable && c !== 'ZAR' && !b.exchange_rate ? `<div class="fwf-banner fwf-banner--warn">${icon('alert')}<span>No exchange rate yet. Edit the ${esc(lower('bill'))} and enter how many rand one ${esc(c)} was worth on ${esc(fmtDate(b.issued, 'always'))}, or save that rate under Settings → Exchange rates.</span></div>` : ''}
+      ${b.editable ? `<div class="fwf-banner fwf-banner--warn">${icon('info')}<span>Not in the books yet. Posting puts ${esc(m(b.total) + inRand)} on the ${esc(lower('supplier'))}'s account and the expense and ${esc(L('vat'))} accounts.</span></div>` : ''}
       <dl class="fwf-kv">
         <dt>${esc(L('supplier'))}</dt><dd><a href="#payables?supplier=${b.supplier_id}">${esc(b.supplier)}</a> · <a href="#payables?view=statement&supplier=${b.supplier_id}">statement</a></dd>
         <dt>Their invoice</dt><dd>${esc(b.number)}${b.vendor_vat ? ' · VAT no. ' + esc(b.vendor_vat) : ''}</dd>
         <dt>Dated</dt><dd>${esc(fmtDate(b.issued, 'always'))}</dd>
         <dt>Due</dt><dd>${b.due ? esc(fmtDate(b.due, 'always')) + (payable ? ' · ' + dueCell(b.due, b.status === 'overdue' ? F.daysFrom(b.due) * -1 : 0) : '') : '—'}</dd>
-        <dt>Total</dt><dd><b>${esc(money(b.total))}</b> <small class="fwf-muted">${esc(money(b.subtotal))} + ${esc(money(b.tax))} ${esc(L('vat'))}</small></dd>
-        ${b.paid || b.credited ? `<dt>Paid / credited</dt><dd>${esc(money(b.paid))}${b.credited ? ' + ' + esc(money(b.credited)) + ' credit' : ''}</dd>` : ''}
-        ${['posted', 'paid', 'overdue'].includes(b.status) ? `<dt>Still owing</dt><dd><b class="${b.balance > 0 ? '' : 'fwf-pos'}">${esc(money(b.balance))}</b></dd>` : ''}
+        <dt>Total</dt><dd><b>${esc(m(b.total))}</b> <small class="fwf-muted">${esc(m(b.subtotal))} + ${esc(m(b.tax))} ${esc(L('vat'))}</small></dd>
+        ${c !== 'ZAR' ? `<dt>Exchange rate</dt><dd>${b.exchange_rate ? `R ${esc(rateFmt(b.exchange_rate))} for 1 ${esc(c)} · <b>${esc(money(b.total_zar))}</b> in the books` : '<span class="fwf-neg">not entered yet</span>'}</dd>` : ''}
+        ${b.paid || b.credited ? `<dt>Paid / credited</dt><dd>${esc(m(b.paid))}${b.credited ? ' + ' + esc(m(b.credited)) + ' credit' : ''}</dd>` : ''}
+        ${['posted', 'paid', 'overdue'].includes(b.status) ? `<dt>Still owing</dt><dd><b class="${b.balance > 0 ? '' : 'fwf-pos'}">${esc(m(b.balance))}</b></dd>` : ''}
         ${b.journal_id ? `<dt>In the books</dt><dd><a href="#journals?id=${b.journal_id}" data-j="${b.journal_id}">Journal #${b.journal_id}</a></dd>` : ''}
         ${b.notes ? `<dt>Notes</dt><dd>${esc(b.notes)}</dd>` : ''}
       </dl>
@@ -448,8 +527,8 @@
         <tbody>${d.lines.map((l) => `<tr><td>${esc(l.description)}</td><td>${l.account_code ? `<a href="#ledger?account=${encodeURIComponent(l.account_code)}"><span class="fwf-code">${esc(l.account_code)}</span></a> ${esc(l.account_name)}` : '<span class="fwf-muted">default expense</span>'}</td>
           <td class="r">${esc(l.qty)}</td><td class="r">${esc(F.group(l.unit_price))}${l.discount ? `<div class="fwf-muted" style="font-size:11px">−${esc(F.group(l.discount))}</div>` : ''}</td><td class="r">${esc(l.tax_rate)}%</td><td class="r">${esc(F.group(l.net))}</td></tr>`).join('')}</tbody>
         <tfoot><tr><td colspan="4">Total</td><td class="r">${esc(F.group(b.tax))}</td><td class="r">${esc(F.group(b.subtotal))}</td></tr></tfoot></table></div></div>
-      ${d.payments.length ? `<div class="fwf-sheet__sec"><h4>${icon('if-cash')}Payments</h4><table class="fwf-table"><tbody>${d.payments.map((x) => `<tr><td class="fwf-nowrap">${esc(fmtDate(x.date, 'always'))}</td><td>${esc(x.method.toUpperCase())}${x.reference ? ' · ' + esc(x.reference) : ''}</td><td>${x.journal_id ? `<a href="#journals?id=${x.journal_id}" data-j="${x.journal_id}">#${x.journal_id}</a>` : ''}</td><td class="r"><b>${esc(money(x.amount))}</b></td></tr>`).join('')}</tbody></table></div>` : ''}
-      ${d.credits.length ? `<div class="fwf-sheet__sec"><h4>${icon('if-credit')}Credit notes applied</h4><table class="fwf-table"><tbody>${d.credits.map((x) => `<tr class="fwf-row" data-cr="${x.id}"><td>${esc(fmtDate(x.date, 'always'))}</td><td><b>${esc(x.number)}</b></td><td class="r">${esc(money(x.amount))}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      ${d.payments.length ? `<div class="fwf-sheet__sec"><h4>${icon('if-cash')}Payments</h4><table class="fwf-table"><tbody>${d.payments.map((x) => `<tr><td class="fwf-nowrap">${esc(fmtDate(x.date, 'always'))}</td><td>${esc(x.method.toUpperCase())}${x.reference ? ' · ' + esc(x.reference) : ''}</td><td>${x.journal_id ? `<a href="#journals?id=${x.journal_id}" data-j="${x.journal_id}">#${x.journal_id}</a>` : ''}</td><td class="r"><b>${esc(m(x.amount))}</b></td></tr>`).join('')}</tbody></table></div>` : ''}
+      ${d.credits.length ? `<div class="fwf-sheet__sec"><h4>${icon('if-credit')}Credit notes applied</h4><table class="fwf-table"><tbody>${d.credits.map((x) => `<tr class="fwf-row" data-cr="${x.id}"><td>${esc(fmtDate(x.date, 'always'))}</td><td><b>${esc(x.number)}</b></td><td class="r">${esc(m(x.amount))}</td></tr>`).join('')}</tbody></table></div>` : ''}
       ${A.filesBlock('bill', b.id, d.files, can('write'))}`;
     A.bindFiles(s, () => refresh());
     $$('[data-j]', s).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); F.openJournal(+a.dataset.j); }));
@@ -459,7 +538,7 @@
       if (a === 'edit') billEditor({ ...b, lines: d.lines }, () => refresh());
       if (a === 'pay') payDialog(b.supplier_id, b.id, () => refresh('Payment recorded'));
       if (a === 'post') {
-        if (!(await dialog({ title: `Post ${b.number}?`, body: `<b>${esc(money(b.total))}</b> goes into the books on ${esc(fmtDate(b.issued, 'always'))}. A posted ${esc(lower('bill'))} cannot change; a mistake is corrected with a supplier credit note.`, confirm: 'Post' }))) return;
+        if (!(await dialog({ title: `Post ${b.number}?`, body: `<b>${esc(m(b.total) + inRand)}</b> goes into the books on ${esc(fmtDate(b.issued, 'always'))}. A posted ${esc(lower('bill'))} cannot change; a mistake is corrected with a supplier credit note.`, confirm: 'Post' }))) return;
         try { await api.post('payables.php', { op: 'bill_post', id: b.id }); refresh(L('bill') + ' posted'); } catch (e) { toastError(e); }
       }
       if (a === 'more') popover(btn, `${can('write') && ['posted', 'overdue', 'paid'].includes(b.status) ? `<button class="fwm-pop__item" type="button" data-v="credit">${icon('if-credit')}Record a credit note for this</button>` : ''}
@@ -472,7 +551,7 @@
         onClick: async (it) => {
           const v = it.dataset.v;
           if (v === 'print') window.print();
-          if (v === 'credit') creditEditor({ supplier_id: b.supplier_id, lines: d.lines.map((l) => ({ ...l })), notes: 'Credit against ' + b.number, reason: 'correction' });
+          if (v === 'credit') creditEditor({ supplier_id: b.supplier_id, currency: c, lines: d.lines.map((l) => ({ ...l })), notes: 'Credit against ' + b.number, reason: 'correction' });
           if (v === 'delete') {
             if (!(await dialog({ title: 'Delete this draft?', body: 'It was never posted, so nothing changes in the books.', confirm: 'Delete', danger: true }))) return;
             try { await api.post('payables.php', { op: 'bill_delete', id: b.id }); toast('Draft deleted'); F.closeSheet(); after(); } catch (e) { toastError(e); }
@@ -495,7 +574,8 @@
    * Document lines editor (bill or supplier credit). Mirrors the engine: each line's
    * net is rounded to the cent and its VAT is rounded per line.
    */
-  function linesEditor(m, host, lines, onChange) {
+  function linesEditor(m, host, lines, onChange, getCur) {
+    const fmt = (v) => cur(v, getCur ? getCur() : 'ZAR');
     // what the editor does not show (discount, unit, stock item, project tag) travels with the line
     const carry = (l) => esc(JSON.stringify({ discount: l.discount || 0, unit: l.unit || '', inventory_item_id: l.inventory_item_id || null, board_id: l.board_id || null, project_item_id: l.project_item_id || null }));
     const row = (l, i) => `<tr data-i="${i}" data-x="${carry(l)}">
@@ -541,11 +621,12 @@
       const ls = read();
       let n = 0, v = 0;
       ls.forEach((l) => { $('[data-net]', l.tr).innerHTML = l.unit_price === null ? '—' : esc(F.group(l.netC / 100)) + (Number(l.x.discount) ? `<div class="fwf-muted" style="font-size:11px">after ${esc(F.group(l.x.discount))} discount</div>` : ''); n += l.netC; v += l.vatC; });
-      $('[data-tot]', host).innerHTML = `<span>Net <b>${esc(money(n / 100))}</b></span><span>${esc(L('vat'))} <b>${esc(money(v / 100))}</b></span><span class="fwf-grow"></span><span>Total <b>${esc(money((n + v) / 100))}</b></span>`;
+      $('[data-tot]', host).innerHTML = `<span>Net <b>${esc(fmt(n / 100))}</b></span><span>${esc(L('vat'))} <b>${esc(fmt(v / 100))}</b></span><span class="fwf-grow"></span><span>Total <b>${esc(fmt((n + v) / 100))}</b></span>`;
       if (onChange) onChange((n + v) / 100);
     }
     calc();
-    return { read: () => read().filter((l) => l.description || l.unit_price !== null).map(({ x, description, account_id, qty, unit_price, tax_rate }) => ({ ...x, description, account_id, qty, unit_price, tax_rate })) };
+    return { read: () => read().filter((l) => l.description || l.unit_price !== null).map(({ x, description, account_id, qty, unit_price, tax_rate }) => ({ ...x, description, account_id, qty, unit_price, tax_rate })),
+             total: () => read().reduce((t, l) => t + l.netC + l.vatC, 0) / 100, refresh: calc };
   }
 
   async function supplierSelect(sel) {
@@ -556,8 +637,8 @@
   /** Bill editor: a new bill, or a draft / one from Receipts. */
   async function billEditor(b = null, onSaved) {
     b = b || {};
-    let opts;
-    try { opts = await supplierSelect(b.supplier_id || +A.param('supplier') || 0); } catch (e) { toastError(e); return; }
+    let opts, curs;
+    try { [opts, curs] = await Promise.all([supplierSelect(b.supplier_id || +A.param('supplier') || 0), currencyList().catch(() => [])]); } catch (e) { toastError(e); return; }
     const isEdit = !!b.id;
     let savedId = b.id || 0;
     let lines;
@@ -571,6 +652,7 @@
           <div class="field"><label class="label" for="bIss">Invoice date<span class="req">*</span></label><input class="input" id="bIss" name="issued" type="date" value="${esc(b.issued || BOOT.today)}"></div>
           <div class="field"><label class="label" for="bDue">Due</label><input class="input" id="bDue" name="due" type="date" value="${esc(b.due || '')}"></div>
           <div class="field"><label class="label" for="bVat">Their ${esc(L('vat'))} number</label><input class="input" id="bVat" name="vendor_vat" maxlength="12" inputmode="numeric" placeholder="4xxxxxxxxx" value="${esc(b.vendor_vat || '')}"></div>
+          ${fxFields('bFx', curs, b.currency, b.exchange_rate)}
         </div>
         ${BOOT.locked_through ? `<div class="fwf-hint">${icon('lock', 'i--xs')} The books are locked through ${esc(fmtDate(BOOT.locked_through, 'always'))}.</div>` : ''}
         <div class="fwf-formsec"><h4>Lines<small>Prices excluding ${esc(L('vat'))}</small></h4><div id="bLines"></div></div>
@@ -578,10 +660,14 @@
       onSubmit: (f) => submit(f, ''),
     });
     const f = dlg.form;
-    lines = linesEditor(dlg.m, $('#bLines', dlg.m), b.lines || []);
+    let fx = null;
+    lines = linesEditor(dlg.m, $('#bLines', dlg.m), b.lines || [], () => { if (fx) fx.hint(); }, () => (fx ? fx.cur() : 'ZAR'));
+    fx = bindFx(dlg.m, f.issued, () => lines.total(), () => lines.refresh());
     if (!b.due) f.issued.addEventListener('change', () => { if (!f.due.value && f.issued.value) { const d = F.parseYmd(f.issued.value); d.setDate(d.getDate() + 30); f.due.placeholder = F.ymd(d); } });
     async function submit(form, then) {
-      const body = { op: 'bill_save', id: savedId, supplier_id: +form.supplier.value, number: form.number.value.trim(), issued: form.issued.value, due: form.due.value, vendor_vat: form.vendor_vat.value.trim(), notes: form.notes.value.trim(), lines: lines.read(), then };
+      const body = { op: 'bill_save', id: savedId, supplier_id: +form.supplier.value, number: form.number.value.trim(), issued: form.issued.value, due: form.due.value, vendor_vat: form.vendor_vat.value.trim(), notes: form.notes.value.trim(), lines: lines.read(), then,
+                     // a draft may wait for its rate; posting needs one
+                     currency: fx.cur(), exchange_rate: fx.rate(), rate_later: then !== 'post' };
       if (!body.supplier_id) throw new Error('Choose the ' + lower('supplier') + '.');
       if (!body.lines.length) throw new Error('Add at least one line.');
       let r;
@@ -600,14 +686,14 @@
     });
   }
 
-  /** Pay a supplier: one payment over one or more of their posted bills. */
+  /** Pay a supplier: one payment over one or more of their posted bills, all in one currency. */
   async function payDialog(supplierId = 0, billId = 0, onDone) {
     let sups = [];
     try { sups = (await api.get('payables.php', { op: 'suppliers' })).rows; } catch (e) { toastError(e); return; }
     if (!sups.length) { toast('There are no posted ' + lower('bills') + ' to pay.'); return; }
     if (!sups.some((x) => x.id === supplierId)) supplierId = sups[0].id;
     const key = uid();
-    let rows = [], inputs = [];
+    let all = [], rows = [], inputs = [], fx = null;
     const dlg = F.formDialog({
       title: 'Pay a ' + lower('supplier'), wide: true, submit: 'Record payment',
       html: `<div class="fwf-grid3">
@@ -616,37 +702,54 @@
           <div class="field"><label class="label" for="pyAmt">Amount paid</label><input class="input fwf-amount" id="pyAmt" name="amount" inputmode="decimal" placeholder="0.00"><div class="fwf-hint">Spread over the oldest ${esc(lower('bills'))} first.</div></div>
           <div class="field"><label class="label" for="pyBank">From</label><select class="select" id="pyBank" name="bank">${BOOT.banks.length ? F.bankOptions(BOOT.banks[0].id) : '<option value="">The default bank account</option>'}</select></div>
           <div class="field"><label class="label" for="pyMeth">Method</label><select class="select" id="pyMeth" name="method">${methodOptions('eft')}</select></div>
+          <div class="field" data-fxcur hidden><label class="label" for="pyC">Currency</label><select class="select" id="pyC" name="currency"><option value="ZAR">ZAR</option></select><div class="fwf-hint">One payment pays ${esc(lower('bills'))} of one currency.</div></div>
+          <div class="field" data-fxrate hidden><label class="label" for="pyR"><span data-fxlab>Rand for 1 unit</span></label><input class="input fwf-amount" id="pyR" name="exchange_rate" inputmode="decimal" autocomplete="off" placeholder="On the payment date"><div class="fwf-hint" data-fxhint aria-live="polite"></div></div>
           <div class="field fwf-span-all"><label class="label" for="pyRef">Reference</label><input class="input" id="pyRef" name="reference" maxlength="190" placeholder="As on the bank statement"></div>
         </div>
         <div class="fwf-formsec"><h4>Pay these ${esc(lower('bills'))}<small id="pySum"></small></h4><div id="pyRows"></div></div>`,
       onSubmit: async (f) => {
+        const c = fx.cur();
         const allocations = rows.map((r, n) => ({ bill_id: r.id, amount: F.parseMoney(inputs[n].value) || 0 })).filter((a) => a.amount > 0);
         if (!allocations.length) throw new Error('Enter how much is paid against at least one ' + lower('bill') + '.');
         const bad = rows.find((r, n) => (F.parseMoney(inputs[n].value) || 0) > r.balance + 0.004);
-        if (bad) throw new Error(`That is more than the ${money(bad.balance)} still owing on ${bad.number}.`);
-        const r = await api.post('payables.php', { op: 'pay', supplier_id: +f.supplier.value, date: f.date.value, method: f.method.value, reference: f.reference.value.trim(), bank_account_id: +f.bank.value || null, allocations, key });
-        toast(r.duplicate ? 'This payment was already recorded' : 'Payment of ' + money(allocations.reduce((s, a) => s + a.amount, 0)) + ' recorded');
+        if (bad) throw new Error(`That is more than the ${cur(bad.balance, c)} still owing on ${bad.number}.`);
+        const body = { op: 'pay', supplier_id: +f.supplier.value, date: f.date.value, method: f.method.value, reference: f.reference.value.trim(), bank_account_id: +f.bank.value || null, allocations, key };
+        if (c !== 'ZAR') body.exchange_rate = fx.rate();
+        const r = await api.post('payables.php', body);
+        toast(r.duplicate ? 'This payment was already recorded' : 'Payment of ' + cur(allocations.reduce((s, a) => s + a.amount, 0), c) + ' recorded');
         if (onDone) onDone(); else after();
       },
     });
     const f = dlg.form;
-    const sum = () => { const t = inputs.reduce((s, x) => s + (F.parseMoney(x.value) || 0), 0); $('#pySum', dlg.m).textContent = `Paying ${money(t)} of ${money(rows.reduce((s, r) => s + r.balance, 0))}`; };
-    const load = async () => {
-      const host = $('#pyRows', dlg.m);
-      host.innerHTML = F.skel(2, 36);
-      try { rows = (await api.get('payables.php', { op: 'open', supplier: f.supplier.value })).rows; } catch (e) { host.innerHTML = F.errorBox(e); return; }
+    const host = $('#pyRows', dlg.m);
+    const paying = () => inputs.reduce((s, x) => s + (F.parseMoney(x.value) || 0), 0);
+    const sum = () => { const c = fx.cur(); $('#pySum', dlg.m).textContent = `Paying ${cur(paying(), c)} of ${cur(rows.reduce((s, r) => s + r.balance, 0), c)}`; fx.hint(); };
+    /** The open bills of one currency. */
+    const paint = (c) => {
+      rows = all.filter((r) => (r.currency || 'ZAR') === c);
+      f.amount.value = '';
       host.innerHTML = rows.length ? `<table class="fwf-table"><thead><tr><th>${esc(L('bill'))}</th><th class="hide-narrow">Dated</th><th>Due</th><th class="r">Owing</th><th class="r" style="width:150px">Pay</th></tr></thead><tbody>${rows.map((r) => `<tr>
-        <td><b>${esc(r.number)}</b></td><td class="hide-narrow">${esc(fmtDate(r.issued, 'always'))}</td><td>${r.due ? esc(fmtDate(r.due, 'always')) : '—'}</td><td class="r">${esc(money(r.balance))}</td>
+        <td><b>${esc(r.number)}</b></td><td class="hide-narrow">${esc(fmtDate(r.issued, 'always'))}</td><td>${r.due ? esc(fmtDate(r.due, 'always')) : '—'}</td><td class="r">${esc(cur(r.balance, c))}</td>
         <td class="r"><input class="input fwf-amount" inputmode="decimal" placeholder="0.00" aria-label="Pay against ${esc(r.number)}" data-max="${r.balance}"></td></tr>`).join('')}</tbody></table>
         <button class="fwf-mini" type="button" id="pyAll" style="margin-top:6px">${icon('check')}Pay all in full</button>` : '<p class="fwf-muted">Nothing open for this supplier.</p>';
       inputs = $$('input[data-max]', host);
       inputs.forEach((x) => { x.addEventListener('input', sum); x.addEventListener('blur', () => { const v = F.parseMoney(x.value); x.value = v ? Math.abs(v).toFixed(2) : ''; sum(); }); });
-      const all = $('#pyAll', host);
-      if (all) all.addEventListener('click', () => { inputs.forEach((x, n) => { x.value = rows[n].balance.toFixed(2); }); f.amount.value = rows.reduce((s, r) => s + r.balance, 0).toFixed(2); sum(); });
+      const allBtn = $('#pyAll', host);
+      if (allBtn) allBtn.addEventListener('click', () => { inputs.forEach((x, n) => { x.value = rows[n].balance.toFixed(2); }); f.amount.value = rows.reduce((s, r) => s + r.balance, 0).toFixed(2); sum(); });
       if (billId) { const n = rows.findIndex((r) => r.id === billId); if (n >= 0) { inputs[n].value = rows[n].balance.toFixed(2); f.amount.value = rows[n].balance.toFixed(2); } billId = 0; }
       sum();
     };
-    f.supplier.addEventListener('change', () => { f.amount.value = ''; load(); });
+    fx = bindFx(dlg.m, f.date, paying, paint);
+    const load = async () => {
+      host.innerHTML = F.skel(2, 36);
+      try { all = (await api.get('payables.php', { op: 'open', supplier: f.supplier.value })).rows; } catch (e) { host.innerHTML = F.errorBox(e); return; }
+      const curs = [...new Set(all.map((r) => r.currency || 'ZAR'))];
+      f.currency.innerHTML = (curs.length ? curs : ['ZAR']).map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+      $('[data-fxcur]', dlg.m).hidden = curs.length < 2;
+      const first = billId ? all.find((r) => r.id === billId) : null;
+      fx.set(first ? first.currency || 'ZAR' : curs[0] || 'ZAR');
+    };
+    f.supplier.addEventListener('change', load);
     f.amount.addEventListener('input', () => { spread(rows, inputs, F.parseMoney(f.amount.value) || 0); sum(); });
     load();
   }
@@ -660,6 +763,9 @@
   }
   function paintCredit(s, d) {
     const c = d.credit;
+    const cc = c.currency || 'ZAR';
+    const m = (v) => cur(v, cc);
+    const inRand = cc !== 'ZAR' && c.exchange_rate ? ' (' + money(Math.round(c.total * c.exchange_rate * 100) / 100) + ')' : '';
     const refresh = async (msg) => { if (msg) toast(msg); try { paintCredit(s, await api.get('payables.php', { op: 'credit', id: c.id })); } catch (e) { toastError(e); } after(); };
     $('h2', s).textContent = `Credit note ${c.number}`;
     $('.fwf-eyebrow', s).textContent = `${c.supplier} · ${fmtDate(c.date, 'always')}`;
@@ -668,14 +774,15 @@
       ${can('write') && c.posted && c.remaining > 0 && d.open_bills.length ? `<button class="btn btn--sm btn--primary" type="button" data-a="apply">${icon('if-match')}Apply to ${esc(lower('bills'))}</button>` : ''}
       ${can('write') && !c.posted ? `<button class="icon-btn" type="button" data-a="delete" aria-label="Delete draft">${icon('trash')}</button>` : ''}`;
     $('.fwf-sheet__body', s).innerHTML = `
-      ${!c.posted ? `<div class="fwf-banner fwf-banner--warn">${icon('info')}<span>Not in the books yet. Posting takes ${esc(money(c.total))} off what you owe ${esc(c.supplier)} and off the expense and input ${esc(L('vat'))}.</span></div>`
-        : c.remaining > 0 ? `<div class="fwf-banner fwf-banner--info">${icon('if-credit')}<span><b>${esc(money(c.remaining))}</b> of this credit is still to apply to ${esc(lower('bills'))}.</span></div>` : ''}
+      ${!c.posted ? `<div class="fwf-banner fwf-banner--warn">${icon('info')}<span>Not in the books yet. Posting takes ${esc(m(c.total) + inRand)} off what you owe ${esc(c.supplier)} and off the expense and input ${esc(L('vat'))}.</span></div>`
+        : c.remaining > 0 ? `<div class="fwf-banner fwf-banner--info">${icon('if-credit')}<span><b>${esc(m(c.remaining))}</b> of this credit is still to apply to ${esc(lower('bills'))}.</span></div>` : ''}
       <dl class="fwf-kv"><dt>${esc(L('supplier'))}</dt><dd><a href="#payables?supplier=${c.supplier_id}">${esc(c.supplier)}</a></dd><dt>Date</dt><dd>${esc(fmtDate(c.date, 'always'))}</dd>
-        <dt>Reason</dt><dd>${esc((REASONS.find((r) => r[0] === c.reason) || [, c.reason || '—'])[1])}</dd><dt>Total</dt><dd><b>${esc(money(c.total))}</b></dd>
+        <dt>Reason</dt><dd>${esc((REASONS.find((r) => r[0] === c.reason) || [, c.reason || '—'])[1])}</dd><dt>Total</dt><dd><b>${esc(m(c.total))}</b></dd>
+        ${cc !== 'ZAR' ? `<dt>Exchange rate</dt><dd>${c.exchange_rate ? `R ${esc(rateFmt(c.exchange_rate))} for 1 ${esc(cc)} · <b>${esc(money(Math.round(c.total * c.exchange_rate * 100) / 100))}</b> in the books` : '<span class="fwf-neg">not entered yet</span>'}</dd>` : ''}
         ${c.journal_id ? `<dt>In the books</dt><dd><a href="#journals?id=${c.journal_id}" data-j="${c.journal_id}">Journal #${c.journal_id}</a></dd>` : ''}${c.notes ? `<dt>Notes</dt><dd>${esc(c.notes)}</dd>` : ''}</dl>
       <div class="fwf-sheet__sec"><h4>${icon('list')}Lines</h4><table class="fwf-table"><thead><tr><th>Description</th><th>Account</th><th class="r">${esc(L('vat'))}</th><th class="r">Net</th></tr></thead>
         <tbody>${d.lines.map((l) => `<tr><td>${esc(l.description)}</td><td>${l.account_code ? `<span class="fwf-code">${esc(l.account_code)}</span> ${esc(l.account_name)}` : '<span class="fwf-muted">default expense</span>'}</td><td class="r">${esc(F.group(l.vat))}</td><td class="r">${esc(F.group(l.net))}</td></tr>`).join('')}</tbody></table></div>
-      ${d.allocations.length ? `<div class="fwf-sheet__sec"><h4>${icon('if-match')}Applied to</h4><table class="fwf-table"><tbody>${d.allocations.map((a) => `<tr class="fwf-row" data-bill="${a.bill_id}"><td><b>${esc(a.number)}</b></td><td class="r">${esc(money(a.amount))}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      ${d.allocations.length ? `<div class="fwf-sheet__sec"><h4>${icon('if-match')}Applied to</h4><table class="fwf-table"><tbody>${d.allocations.map((a) => `<tr class="fwf-row" data-bill="${a.bill_id}"><td><b>${esc(a.number)}</b></td><td class="r">${esc(m(a.amount))}</td></tr>`).join('')}</tbody></table></div>` : ''}
       ${A.filesBlock('vendor_credit', c.id, d.files, can('write'))}`;
     A.bindFiles(s, () => refresh());
     $$('[data-j]', s).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); F.openJournal(+a.dataset.j); }));
@@ -685,7 +792,7 @@
       if (a === 'edit') creditEditor({ ...c, supplier_id: c.supplier_id, lines: d.lines }, () => refresh());
       if (a === 'apply') applyCreditDialog(c, d.open_bills, () => refresh('Credit applied'));
       if (a === 'post') {
-        if (!(await dialog({ title: `Post credit note ${c.number}?`, body: `It is posted once, in full (${esc(money(c.total))}). You can then apply it to one or more ${esc(lower('bills'))}.`, confirm: 'Post' }))) return;
+        if (!(await dialog({ title: `Post credit note ${c.number}?`, body: `It is posted once, in full (${esc(m(c.total) + inRand)}). You can then apply it to one or more ${esc(lower('bills'))}.`, confirm: 'Post' }))) return;
         try { await api.post('payables.php', { op: 'credit_post', id: c.id }); refresh('Credit note posted'); } catch (e) { toastError(e); }
       }
       if (a === 'delete') {
@@ -695,10 +802,12 @@
     }));
   }
   function applyCreditDialog(c, bills, done) {
+    const cc = c.currency || 'ZAR';
     F.formDialog({
       title: `Apply ${c.number}`, submit: 'Apply credit',
-      html: `<p class="fwm-dialog__lead">${esc(money(c.remaining))} is left on this credit. Nothing new is posted: the credit was booked in full when it was posted.</p>
-        <table class="fwf-table"><thead><tr><th>${esc(L('bill'))}</th><th class="r">Owing</th><th class="r" style="width:150px">Apply</th></tr></thead><tbody>${bills.map((b) => `<tr><td><b>${esc(b.number)}</b> <small class="fwf-muted">${esc(fmtDate(b.issued, 'always'))}</small></td><td class="r">${esc(money(b.balance))}</td>
+      html: `<p class="fwm-dialog__lead">${esc(cur(c.remaining, cc))} is left on this credit. ${cc === 'ZAR' ? 'Nothing new is posted: the credit was booked in full when it was posted.'
+          : `The credit was booked in full when it was posted. Where a ${esc(lower('bill'))} was booked at another rate, the difference in rand goes to exchange gains or losses.`}</p>
+        <table class="fwf-table"><thead><tr><th>${esc(L('bill'))}</th><th class="r">Owing</th><th class="r" style="width:150px">Apply</th></tr></thead><tbody>${bills.map((b) => `<tr><td><b>${esc(b.number)}</b> <small class="fwf-muted">${esc(fmtDate(b.issued, 'always'))}</small></td><td class="r">${esc(cur(b.balance, cc))}</td>
           <td class="r"><input class="input fwf-amount" name="b${b.id}" inputmode="decimal" placeholder="0.00"></td></tr>`).join('')}</tbody></table>`,
       onOpen: (f) => { spread(bills, bills.map((b) => f['b' + b.id]), c.remaining); },
       onSubmit: async (f) => {
@@ -711,8 +820,8 @@
   }
   async function creditEditor(c = null, onSaved) {
     c = c || {};
-    let opts;
-    try { opts = await supplierSelect(c.supplier_id || +A.param('supplier') || 0); } catch (e) { toastError(e); return; }
+    let opts, curs;
+    try { [opts, curs] = await Promise.all([supplierSelect(c.supplier_id || +A.param('supplier') || 0), currencyList().catch(() => [])]); } catch (e) { toastError(e); return; }
     let savedId = c.id || 0;
     const dlg = F.formDialog({
       title: c.id ? 'Edit credit note ' + c.number : 'Supplier credit note', wide: true, submit: 'Save draft',
@@ -722,14 +831,18 @@
           <div class="field"><label class="label" for="cNum">Their credit note number<span class="req">*</span></label><input class="input" id="cNum" name="number" maxlength="50" value="${esc(c.number || '')}"></div>
           <div class="field"><label class="label" for="cDate">Date<span class="req">*</span></label><input class="input" id="cDate" name="date" type="date" value="${esc(c.date || BOOT.today)}"></div>
           <div class="field fwf-span2"><label class="label" for="cWhy">Reason</label><select class="select" id="cWhy" name="reason">${REASONS.map(([v, l]) => `<option value="${v}"${(c.reason || 'return') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+          ${fxFields('cFx', curs, c.currency, c.exchange_rate)}
         </div>
         <div class="fwf-formsec"><h4>Lines<small>What is credited, excluding ${esc(L('vat'))}</small></h4><div id="cLines"></div></div>
         <div class="field"><label class="label" for="cNotes">Notes</label><textarea class="textarea" id="cNotes" name="notes" rows="2" maxlength="2000">${esc(c.notes || '')}</textarea></div>`,
       onSubmit: (f) => submit(f, ''),
     });
-    const lines = linesEditor(dlg.m, $('#cLines', dlg.m), c.lines || []);
+    let fx = null;
+    const lines = linesEditor(dlg.m, $('#cLines', dlg.m), c.lines || [], () => { if (fx) fx.hint(); }, () => (fx ? fx.cur() : 'ZAR'));
+    fx = bindFx(dlg.m, dlg.form.date, () => lines.total(), () => lines.refresh());
     async function submit(f, then) {
-      const body = { op: 'credit_save', id: savedId, supplier_id: +f.supplier.value, number: f.number.value.trim(), date: f.date.value, reason: f.reason.value, notes: f.notes.value.trim(), lines: lines.read(), then };
+      const body = { op: 'credit_save', id: savedId, supplier_id: +f.supplier.value, number: f.number.value.trim(), date: f.date.value, reason: f.reason.value, notes: f.notes.value.trim(), lines: lines.read(), then,
+                     currency: fx.cur(), exchange_rate: fx.rate() };
       if (!body.supplier_id) throw new Error('Choose the ' + lower('supplier') + '.');
       let r;
       try { r = await api.post('payables.php', body); }

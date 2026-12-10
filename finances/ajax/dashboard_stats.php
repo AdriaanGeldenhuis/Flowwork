@@ -44,9 +44,11 @@ try {
     $ar_open = (float)$stmt->fetchColumn();
     $ar_cents = (int)round($ar_open * 100);
 
-    // 3. Accounts Payable: Sum outstanding balances on supplier bills
+    // 3. Accounts Payable: Sum outstanding balances on supplier bills (in rand: a foreign bill at its rate)
+    require_once __DIR__ . '/../lib/ApFx.php';
+    $apFx = ApFx::ready($DB) ? "(CASE WHEN COALESCE(b.currency, 'ZAR') = 'ZAR' THEN 1 ELSE COALESCE(NULLIF(b.exchange_rate, 0), 1) END)" : '1';
     $stmt = $DB->prepare("
-        SELECT COALESCE(SUM(GREATEST(0, b.total - IFNULL(paid.total_paid,0) - IFNULL(vc.total_credit,0))), 0) AS ap_open
+        SELECT COALESCE(SUM(GREATEST(0, b.total - IFNULL(paid.total_paid,0) - IFNULL(vc.total_credit,0)) * $apFx), 0) AS ap_open
         FROM ap_bills b
         LEFT JOIN (
             SELECT pa.bill_id, SUM(pa.amount) AS total_paid

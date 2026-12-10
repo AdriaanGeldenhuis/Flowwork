@@ -159,6 +159,7 @@
     return {
       supplier_id: F.supplier_id || null, number: (F.number || '').trim(), issued: F.issued || '', due: F.due || '', vendor_vat: (F.vendor_vat || '').trim(), notes: F.notes || '',
       board_id: F.board_id || null, po_id: F.po_id || null, incl: !!F.incl, slip_total: F.slip_total || '', currency: F.currency || 'ZAR',
+      exchange_rate: F.currency && F.currency !== 'ZAR' ? String(F.exchange_rate || '') : '',
       paid: { method: F.paid.method || '', date: F.paid.date || '', bank_account_id: F.paid.bank_account_id || null },
       lines: F.lines.map((l) => ({ description: l.description, qty: l.qty, price: l.price, rate: l.rate, account_id: l.account_id || null, item_id: l.item_id || null })),
     };
@@ -317,7 +318,8 @@
           ${field('Due', `<input class="input${isRead('due') ? ' is-read' : ''}" type="date" id="fDue" name="due" value="${esc(F.due || '')}">`, { for: 'fDue', read: isRead('due'), hint: `<span class="fwr-dues"><button type="button" class="fwr-link" data-due="0">on the day</button> · <button type="button" class="fwr-link" data-due="30">30 days</button> · <button type="button" class="fwr-link" data-due="end">month end</button></span>` })}
           ${field('VAT number on the slip', `<input class="input${isRead('vendor_vat') ? ' is-read' : ''}" id="fVat" name="vendor_vat" value="${esc(F.vendor_vat)}" inputmode="numeric" maxlength="14" placeholder="4…" autocomplete="off">`, { for: 'fVat', read: isRead('vendor_vat') })}
           ${field('Total on the slip', `<div class="fwr-affix"><span>${esc(F.currency === 'ZAR' || !F.currency ? 'R' : F.currency)}</span><input class="input${isRead('slip_total') ? ' is-read' : ''}" id="fSlip" name="slip_total" value="${esc(F.slip_total || '')}" inputmode="decimal" placeholder="0.00" autocomplete="off"></div>`, { for: 'fSlip', read: isRead('slip_total'), hint: 'Checked against the bill below.' })}
-          ${field('Currency', `<select class="select" id="fCur" name="currency">${['ZAR', 'USD', 'EUR', 'GBP'].concat(F.currency && !['ZAR', 'USD', 'EUR', 'GBP'].includes(F.currency) ? [F.currency] : []).map((c) => `<option${c === F.currency ? ' selected' : ''}>${c}</option>`).join('')}</select>`, { for: 'fCur' })}
+          ${field('Currency', `<select class="select" id="fCur" name="currency">${(() => { const list = (L.currencies && L.currencies.length ? L.currencies : ['ZAR', 'USD', 'EUR', 'GBP']); return list.concat(F.currency && !list.includes(F.currency) ? [F.currency] : []); })().map((c) => `<option${c === (F.currency || 'ZAR') ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select>`, { for: 'fCur' })}
+          ${F.currency && F.currency !== 'ZAR' ? field('Rand for 1 ' + F.currency, `<div class="fwr-affix"><span>R</span><input class="input" id="fRate" name="exchange_rate" value="${esc(F.exchange_rate || '')}" inputmode="decimal" placeholder="e.g. 18.25" autocomplete="off"></div>`, { for: 'fRate', hint: 'From your card or bank statement. Empty: the rate saved in Finance for the slip date.' }) : ''}
         </div>
       </section>
       <section class="fwr-block"><div class="fwr-block__head"><h2>What was bought</h2>
@@ -515,7 +517,8 @@
     on('#fDue', 'change', (e) => { F.due = e.target.value; changed(); });
     on('#fVat', 'input', (e) => { F.vendor_vat = e.target.value; changed(); });
     on('#fSlip', 'input', (e) => { F.slip_total = e.target.value; changed(); });
-    on('#fCur', 'change', (e) => { F.currency = e.target.value; render(); changed(); });
+    on('#fCur', 'change', (e) => { F.currency = e.target.value; if (F.currency === 'ZAR') F.exchange_rate = ''; render(); changed(); });
+    on('#fRate', 'input', (e) => { F.exchange_rate = e.target.value; changed(); });
     on('#fNotes', 'input', (e) => { F.notes = e.target.value; changed(true); });
     on('#fBoard', 'change', async (e) => { F.board_id = +e.target.value || null; F.lines.forEach((l) => { l.item_id = null; }); await loadItems(); render(); changed(); });
     on('#fPo', 'change', (e) => { F.po_id = +e.target.value || null; changed(); });
@@ -691,7 +694,7 @@
         render(); changed();
         toast(F.incl ? 'No VAT claimed — the full amount is the cost' : 'No VAT claimed on these lines');
       } else if (f.op === 'zar') {
-        F.currency = 'ZAR'; render(); changed();
+        F.currency = 'ZAR'; F.exchange_rate = ''; render(); changed();
       } else if (f.op === 'save_vat') {
         const res = await api.post('bill.php', { op: 'supplier_vat', supplier_id: F.supplier_id, vat: F.vendor_vat });
         D.supplier = res.supplier;

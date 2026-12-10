@@ -22,6 +22,8 @@
 
 require_once __DIR__ . '/VatCalculator.php';
 
+require_once __DIR__ . '/ApFx.php';
+
 class VatAuditFile
 {
     /**
@@ -390,10 +392,11 @@ class VatAuditFile
         );
         $stmt->execute([$companyId, $startDate, $endDate]);
         foreach (array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN)) as $billId) {
-            $hdr = $db->prepare("SELECT total, vendor_invoice_number FROM ap_bills WHERE id = ?");
+            $hdr = $db->prepare("SELECT * FROM ap_bills WHERE id = ?");
             $hdr->execute([$billId]);
             $bill = $hdr->fetch(PDO::FETCH_ASSOC);
             $billTotal = (float)($bill['total'] ?? 0);
+            [, $billFx] = ApFx::of($bill ?: []);
             if ($billTotal == 0.0) {
                 continue;
             }
@@ -420,6 +423,8 @@ class VatAuditFile
                     $otherNet += $netC;
                 }
             }
+            // a bill in another currency: in rand at its rate, as the calculator does
+            [$capVat, $otherVat, $capNet, $otherNet] = array_map(fn($c) => (int)round($c * $billFx), [$capVat, $otherVat, $capNet, $otherNet]);
             $als = $db->prepare(
                 "SELECT apa.amount AS alloc, p.payment_date, p.journal_id, p.reference AS pay_ref
                    FROM ap_payment_allocations apa
@@ -468,7 +473,7 @@ class VatAuditFile
         // Vendor credits at issue date — full reversal, capital/other split
         // per line (mirrors the calculator).
         $stmt = $db->prepare(
-            "SELECT vc.id, vc.credit_number, vc.issue_date, vc.journal_id
+            "SELECT vc.*
                FROM vendor_credits vc
               WHERE vc.company_id = ? AND vc.issue_date BETWEEN ? AND ?
                 AND vc.journal_id IS NOT NULL"
@@ -491,6 +496,8 @@ class VatAuditFile
                 $split[$k]['net'] += $netC;
                 $split[$k]['vat'] += $vatC;
             }
+            [, $vcFx] = ApFx::of($vc);
+            foreach ($split as $k => $t) $split[$k] = ['net' => (int)round($t['net'] * $vcFx), 'vat' => (int)round($t['vat'] * $vcFx)];
             foreach ($split as $isCap => $tot) {
                 if ($tot['net'] === 0 && $tot['vat'] === 0) {
                     continue;

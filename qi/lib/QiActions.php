@@ -243,7 +243,7 @@ final class QiActions
         $reference = QiWriter::text($p['reference'] ?? '', 190);
         $notes = QiWriter::text($p['notes'] ?? '', 2000, true);
         $key = substr(preg_replace('/[^A-Za-z0-9:._-]/', '', (string)($p['idempotency_key'] ?? '')), 0, 64);
-        $rateIn = QiWriter::numOf($p['exchange_rate'] ?? '', 6);
+        $rateIn = QiWriter::numOf($p['exchange_rate'] ?? '', 8);
 
         $db->beginTransaction();
         try {

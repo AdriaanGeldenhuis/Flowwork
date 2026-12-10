@@ -28,6 +28,10 @@ $suppliers = $stmt->fetchAll(PDO::FETCH_ASSOC);
 $stmt = $DB->prepare("SELECT account_id, account_code, account_name FROM gl_accounts WHERE company_id = ? AND is_active = 1 AND account_type = 'expense' ORDER BY account_code");
 $stmt->execute([$companyId]);
 $accounts = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+// New lines start at the company's standard VAT rate
+require_once __DIR__ . '/../finances/lib/TaxCodes.php';
+try { $stdVat = (new TaxCodes($DB, $companyId))->standardRatePercent(); } catch (Throwable $e) { $stdVat = 15.0; }
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -172,7 +176,7 @@ function addLineRow(desc, qty, unit, price, taxRate, accountId) {
         '<td><input type="number" class="qty" min="0" step="0.01" value="' + (qty || 1) + '"></td>' +
         '<td><input type="text" class="unit" value="' + (unit || 'ea') + '"></td>' +
         '<td><input type="number" class="price" min="0" step="0.01" value="' + (price || 0) + '"></td>' +
-        '<td><input type="number" class="taxRate" min="0" step="0.01" value="' + (taxRate !== undefined ? taxRate : 15) + '"></td>' +
+        '<td><input type="number" class="taxRate" min="0" step="0.01" value="' + (taxRate !== undefined ? taxRate : <?php echo json_encode((float)$stdVat); ?>) + '"></td>' +
         '<td>' + buildAccountSelect(accountId) + '</td>' +
         '<td><button type="button" class="removeLineBtn">×</button></td>';
     tbody.appendChild(tr);

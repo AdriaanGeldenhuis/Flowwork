@@ -7,6 +7,8 @@
 // populated exactly. Untagged revenue is NOT silently assumed standard-rated:
 // it is reported separately so the health check can flag it.
 
+require_once __DIR__ . '/ApFx.php';
+
 class VatCalculator
 {
     /** The company's elected VAT accounting basis: 'invoice' or 'payments'. */
@@ -328,12 +330,15 @@ class VatCalculator
         );
         $stmt->execute([$companyId, $startDate, $endDate]);
         foreach (array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN)) as $billId) {
-            $hdr = $db->prepare("SELECT total FROM ap_bills WHERE id = ?");
+            $hdr = $db->prepare("SELECT * FROM ap_bills WHERE id = ?");
             $hdr->execute([$billId]);
-            $billTotal = (float)$hdr->fetchColumn();
+            $bill = $hdr->fetch(PDO::FETCH_ASSOC) ?: ['total' => 0];
+            $billTotal = (float)$bill['total'];
             if ($billTotal == 0.0) {
                 continue;
             }
+            // a bill in another currency: its VAT in rand at the bill's rate (as posted)
+            [, $billFx] = ApFx::of($bill);
             $ls = $db->prepare(
                 "SELECT bl.quantity, bl.unit_price, bl.discount, bl.tax_rate,
                         (ga.account_subtype = 'fixed_asset') AS is_capital
@@ -353,6 +358,8 @@ class VatCalculator
                     $otherVat += $vatC;
                 }
             }
+            $capVat = (int)round($capVat * $billFx);
+            $otherVat = (int)round($otherVat * $billFx);
             $als = $db->prepare(
                 "SELECT apa.amount, p.payment_date
                    FROM ap_payment_allocations apa
@@ -391,6 +398,11 @@ class VatCalculator
         );
         $stmt->execute([$companyId, $startDate, $endDate]);
         foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $vcId) {
+            $hdr = $db->prepare("SELECT * FROM vendor_credits WHERE id = ?");
+            $hdr->execute([(int)$vcId]);
+            [, $vcFx] = ApFx::of($hdr->fetch(PDO::FETCH_ASSOC) ?: []);
+            $capC = 0;
+            $otherC = 0;
             $ls = $db->prepare(
                 "SELECT vcl.quantity, vcl.unit_price, vcl.discount, vcl.tax_rate,
                         (ga.account_subtype = 'fixed_asset') AS is_capital
@@ -403,11 +415,13 @@ class VatCalculator
                 $netC = (int)round(((float)$l['quantity'] * (float)$l['unit_price'] - (float)($l['discount'] ?? 0)) * 100);
                 $vatC = (int)round($netC * (float)($l['tax_rate'] ?? 0) / 100);
                 if (!empty($l['is_capital'])) {
-                    $agg['IN_CAPITAL'] -= $vatC;
+                    $capC += $vatC;
                 } else {
-                    $agg['IN_OTHER'] -= $vatC;
+                    $otherC += $vatC;
                 }
             }
+            $agg['IN_CAPITAL'] -= (int)round($capC * $vcFx);
+            $agg['IN_OTHER'] -= (int)round($otherC * $vcFx);
         }
 
         // ---- Bank-matched items: inherently cash-dated ----------------------

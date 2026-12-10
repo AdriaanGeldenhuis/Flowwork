@@ -20,7 +20,7 @@
 // The AR and AP balance rules mirror the tested dashboard queries
 // (tests/finance/test_dashboard_ar_kpi.php): open invoices exclude drafts and
 // closed statuses and convert at COALESCE(NULLIF(exchange_rate,0),1); bill
-// balances are total − payments − supplier credits.
+// balances are total − payments − supplier credits, a foreign bill at its rate.
 
 require_once __DIR__ . '/Fin.php';
 require_once __DIR__ . '/AccountsMap.php';
@@ -115,11 +115,13 @@ final class FinOverview
         ];
     }
 
-    /** Bill balances: total − payments − supplier credits (posted bills; paid ones drop out at zero). */
-    private static function billBalances(): string
+    /** Bill balances in rand: total − payments − supplier credits, a foreign bill at its rate (posted bills; paid ones drop out at zero). */
+    private static function billBalances(PDO $db): string
     {
+        require_once __DIR__ . '/ApFx.php';
+        $fx = ApFx::ready($db) ? "(CASE WHEN COALESCE(b.currency, 'ZAR') = 'ZAR' THEN 1 ELSE COALESCE(NULLIF(b.exchange_rate, 0), 1) END)" : '1';
         return "SELECT b.id, b.supplier_id, b.vendor_invoice_number, b.issue_date, b.due_date,
-                       (b.total - IFNULL(p.paid, 0) - IFNULL(c.cred, 0)) balance
+                       (b.total - IFNULL(p.paid, 0) - IFNULL(c.cred, 0)) * $fx balance
                   FROM ap_bills b
              LEFT JOIN (SELECT pa.bill_id, SUM(pa.amount) paid FROM ap_payment_allocations pa
                           JOIN ap_payments ap ON ap.id = pa.ap_payment_id AND ap.company_id = ? GROUP BY pa.bill_id) p ON p.bill_id = b.id
@@ -147,7 +149,7 @@ final class FinOverview
                    SUM(DATEDIFF(?, due_date) BETWEEN 61 AND 90) n90,
                    COALESCE(SUM(CASE WHEN DATEDIFF(?, due_date) > 90 THEN balance END), 0) b91,
                    SUM(DATEDIFF(?, due_date) > 90) n91
-              FROM (" . self::billBalances() . ") t
+              FROM (" . self::billBalances($db) . ") t
              WHERE balance > 0.005");
         $st->execute([$today, $today, $today, $soon, $today, $soon, $today, $today, $today, $today, $today, $today, $today, $today, $today, $today,
                       $companyId, $companyId, $companyId]);
@@ -343,7 +345,7 @@ final class FinOverview
             foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) $place($r['due_date'], (float)$r['amt'], 'in', trim($r['invoice_number'] . ' ' . $r['who']));
         }
         if (!empty($mods['payables'])) {
-            $st = $db->prepare("SELECT t.vendor_invoice_number, t.due_date, t.balance, COALESCE(ca.name, '') who FROM (" . self::billBalances() . ") t
+            $st = $db->prepare("SELECT t.vendor_invoice_number, t.due_date, t.balance, COALESCE(ca.name, '') who FROM (" . self::billBalances($db) . ") t
                                   LEFT JOIN crm_accounts ca ON ca.id = t.supplier_id
                                  WHERE t.balance > 0.005 AND (t.due_date IS NULL OR t.due_date <= ?)");
             $st->execute([$companyId, $companyId, $companyId, $end]);
@@ -498,7 +500,7 @@ final class FinOverview
     public static function topOverdueAp(PDO $db, int $companyId, string $today): array
     {
         $st = $db->prepare("SELECT t.id, t.vendor_invoice_number, t.supplier_id, COALESCE(ca.name, '(deleted supplier)') name, DATEDIFF(?, t.due_date) days, t.balance
-                              FROM (" . self::billBalances() . ") t LEFT JOIN crm_accounts ca ON ca.id = t.supplier_id
+                              FROM (" . self::billBalances($db) . ") t LEFT JOIN crm_accounts ca ON ca.id = t.supplier_id
                              WHERE t.balance > 0.005 AND t.due_date IS NOT NULL AND t.due_date < ?
                           ORDER BY t.balance DESC LIMIT 5");
         $st->execute([$today, $companyId, $companyId, $companyId, $today]);

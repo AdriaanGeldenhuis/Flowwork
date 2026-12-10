@@ -77,6 +77,8 @@ foreach ([[1, '115.00'], [3, '89.90'], [1, '99.99'], [1, '219.99'], [7, '13.33']
 }
 assert_true($worst <= 1, 'VAT-inclusive lines land within a cent of the printed amount (VAT rounded per line)');
 $r = RcBills::financeLines([['description' => 'x', 'qty' => 1, 'price' => '115.00', 'rate' => 15]], true, null);
+$r16 = RcBills::financeLines([['description' => 'x', 'qty' => 1, 'price' => '100']], false, null, 16.0);
+assert_eq([10000, 1600], [$r16['net'], $r16['vat']], 'a line without a rate takes the standard rate it is given');
 assert_eq([10000, 1500, 11500], [$r['net'], $r['vat'], $r['total']], 'R115 incl. VAT is R100 + R15');
 $r = RcBills::financeLines([['description' => 'x', 'qty' => 2, 'price' => '50', 'rate' => 15], ['description' => '', 'qty' => 1, 'price' => '']], false, null);
 assert_eq([1, 10000, 1500, '0.00'], [count($r['lines']), $r['net'], $r['vat'], $r['lines'][0]['discount']], 'excl. VAT: prices as typed; blank lines dropped');

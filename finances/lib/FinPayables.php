@@ -16,6 +16,13 @@
 // bills (never more), every bill is locked while its balance is checked, and
 // an idempotency key stops a double click from paying twice.
 //
+// Any currency: a bill, supplier credit or payment is kept in its own
+// currency with its rate to rand (1 unit = X rand, on its date — typed, or
+// from Settings → Exchange rates); the books stay in rand (ApFx,
+// PostingService). A payment pays bills of one currency, at the rate on the
+// payment date, and the difference is realised FX gain/loss. Totals across
+// documents (list sums, supplier balances, aging) are in rand.
+//
 // Supplier credit notes are posted once, in full (Dr payables, Cr the
 // expense and input VAT), and then allocated to bills as often as needed
 // without posting again. A posted credit with something left over is
@@ -27,12 +34,82 @@ require_once __DIR__ . '/Fin.php';
 require_once __DIR__ . '/PostingService.php';
 require_once __DIR__ . '/TaxCodes.php';
 require_once __DIR__ . '/FinOverview.php';
+require_once __DIR__ . '/ApFx.php';
+require_once dirname(__DIR__, 2) . '/qi/lib/Currencies.php';
 
 final class FinPayables
 {
     /** Bill balance subquery (posted / paid bills): total − payments − credits. */
     private const PAID = "COALESCE((SELECT SUM(apa.amount) FROM ap_payment_allocations apa WHERE apa.bill_id = b.id), 0)";
     private const CREDITED = "COALESCE((SELECT SUM(vca.amount) FROM vendor_credit_allocations vca WHERE vca.bill_id = b.id), 0)";
+
+    /** Rand per unit of a bill row (alias b): 1 for rand bills. */
+    private static function billFx(PDO $db, string $alias = 'b'): string
+    {
+        return ApFx::ready($db) ? "(CASE WHEN COALESCE($alias.currency, 'ZAR') = 'ZAR' THEN 1 ELSE COALESCE(NULLIF($alias.exchange_rate, 0), 1) END)" : '1';
+    }
+
+    /** A typed exchange rate (rand per unit) or null. */
+    private static function rateIn($v): ?float
+    {
+        $v = trim(str_replace([' ', "\u{00A0}", 'R'], '', (string)($v ?? '')));
+        if ($v === '') return null;
+        if (preg_match('/^\d+,\d+$/', $v)) $v = str_replace(',', '.', $v);
+        if (!is_numeric($v) || (float)$v <= 0 || (float)$v >= 1e9) throw new FinUserError('Enter the exchange rate as rand for one unit, e.g. 18.25.');
+        return round((float)$v, Fin::FX_DP);
+    }
+
+    /**
+     * [currency, rate|null] for a supplier document dated $date: the currency
+     * chosen (rand when none), and for another currency its rate to rand —
+     * as typed, or the rate saved for that date under Settings → Exchange rates.
+     * $in['rate_later'] lets a draft be kept without a rate (Receipts saves as
+     * it goes); it cannot be posted until it has one.
+     */
+    private static function docCurrency(PDO $db, int $companyId, array $in, string $date): array
+    {
+        $cur = strtoupper(trim((string)($in['currency'] ?? '')));
+        if ($cur === '' || $cur === 'ZAR') return ['ZAR', null];
+        if (!Currencies::isValid($cur)) throw new FinUserError('Choose a currency.');
+        if (!ApFx::ready($db)) throw new FinUserError('Documents in other currencies need a database update that has not run yet. Open Finance once and try again.');
+        $rate = self::rateIn($in['exchange_rate'] ?? null);
+        if ($rate === null) {
+            require_once __DIR__ . '/CurrencyService.php';
+            $rate = (new CurrencyService($db, $companyId))->getRate($cur, $date);
+            if ((!$rate || $rate <= 0) && !empty($in['rate_later'])) return [$cur, null];
+            if (!$rate || $rate <= 0) throw new FinUserError("Enter the exchange rate: how many rand one $cur was worth on $date. (A rate saved under Settings → Exchange rates fills this in.)");
+            $rate = round($rate, Fin::FX_DP);
+        }
+        return [$cur, $rate];
+    }
+
+    /**
+     * For the screens: the rate saved for $cur on $date (the latest one on or
+     * before it, null when there is none) and, when $list, every currency.
+     */
+    public static function fx(PDO $db, int $companyId, string $cur, string $date, bool $list): array
+    {
+        $out = ['currency' => 'ZAR', 'date' => $date, 'rate' => null];
+        $cur = strtoupper(trim($cur));
+        if ($cur !== '' && $cur !== 'ZAR' && Currencies::isValid($cur)) {
+            require_once __DIR__ . '/CurrencyService.php';
+            $r = (new CurrencyService($db, $companyId))->getRate($cur, $date);
+            $out = ['currency' => $cur, 'date' => $date, 'rate' => $r && $r > 0 ? round($r, Fin::FX_DP) : null];
+        }
+        if ($list) {
+            require_once __DIR__ . '/FinSettings.php';
+            $out['currencies'] = FinSettings::currencies();
+        }
+        return $out;
+    }
+
+    /** Currency and rate of a stored row, for the screens. */
+    private static function fxOut(array $r): array
+    {
+        $cur = strtoupper(trim((string)($r['currency'] ?? 'ZAR'))) ?: 'ZAR';
+        $rate = $cur === 'ZAR' ? null : ((float)($r['exchange_rate'] ?? 0) > 0 ? (float)$r['exchange_rate'] : null);
+        return ['currency' => $cur, 'rate' => $rate];
+    }
 
     // ----------------------------------------------------------------- bills
 
@@ -74,11 +151,12 @@ final class FinPayables
         $order = ['due' => "b.due_date $dir, b.id", 'issued' => "b.issue_date $dir, b.id", 'balance' => "balance $dir, b.id", 'number' => "b.vendor_invoice_number $dir"][$f['sort'] ?? 'due'] ?? 'b.due_date ASC';
         $per = 50;
         $page = max(1, (int)($f['page'] ?? 1));
-        $st = $db->prepare("SELECT COUNT(*), COALESCE(SUM(CASE WHEN b.status IN ('posted','paid') THEN $bal ELSE b.total END), 0) FROM ap_bills b LEFT JOIN crm_accounts ca ON ca.id = b.supplier_id WHERE $sql");
+        $fx = self::billFx($db);
+        $st = $db->prepare("SELECT COUNT(*), COALESCE(SUM(CASE WHEN b.status IN ('posted','paid') THEN $bal ELSE b.total END * $fx), 0) FROM ap_bills b LEFT JOIN crm_accounts ca ON ca.id = b.supplier_id WHERE $sql");
         $st->execute($args);
         [$total, $sum] = $st->fetch(PDO::FETCH_NUM);
-        $st = $db->prepare("SELECT b.id, b.supplier_id, b.vendor_invoice_number, b.issue_date, b.due_date, b.status, b.total, b.tax, b.journal_id, b.ocr_id, b.file_id,
-                                   $bal balance, COALESCE(ca.name, '(deleted supplier)') supplier
+        $st = $db->prepare("SELECT b.id, b.supplier_id, b.vendor_invoice_number, b.issue_date, b.due_date, b.status, b.total, b.tax, b.journal_id, b.ocr_id, b.file_id, b.currency,
+                                   $fx fx, $bal balance, COALESCE(ca.name, '(deleted supplier)') supplier
                               FROM ap_bills b LEFT JOIN crm_accounts ca ON ca.id = b.supplier_id WHERE $sql ORDER BY $order LIMIT $per OFFSET " . (($page - 1) * $per));
         $st->execute($args);
         require_once __DIR__ . '/FinFiles.php';
@@ -91,7 +169,8 @@ final class FinPayables
                     'issued' => $r['issue_date'], 'due' => $r['due_date'], 'status' => $late ? 'overdue' : ($r['status'] === 'review' ? 'draft' : (string)$r['status']),
                     'from_receipts' => $r['status'] === 'review' || !empty($r['ocr_id']),
                     'total' => round((float)$r['total'], 2), 'tax' => round((float)$r['tax'], 2), 'balance' => $posted ? round((float)$r['balance'], 2) : round((float)$r['total'], 2),
-                    'days_late' => $late ? (int)((strtotime($today) - strtotime($r['due_date'])) / 86400) : 0, 'files' => $files[(int)$r['id']] ?? 0];
+                    'days_late' => $late ? (int)((strtotime($today) - strtotime($r['due_date'])) / 86400) : 0, 'files' => $files[(int)$r['id']] ?? 0,
+                    'currency' => strtoupper((string)($r['currency'] ?: 'ZAR')), 'rate' => (float)$r['fx']];
         }, $rows);
         return ['rows' => $out, 'total' => (int)$total, 'sum' => round((float)$sum, 2), 'page' => $page, 'per' => $per, 'counts' => $counts];
     }
@@ -138,6 +217,8 @@ final class FinPayables
                        'journal_id' => $b['journal_id'] ? (int)$b['journal_id'] : null, 'from_receipts' => $b['status'] === 'review' || !empty($b['ocr_id']),
                        'receipt_url' => !empty($b['file_id']) ? '/receipts/review.php?id=' . (int)$b['file_id'] : (!empty($b['ocr_id']) ? '/receipts/' : null),
                        'editable' => in_array($b['status'], ['draft', 'review', 'approved'], true),
+                       'currency' => self::fxOut($b)['currency'], 'exchange_rate' => self::fxOut($b)['rate'],
+                       'total_zar' => ApFx::docZar((float)$b['total'], ApFx::of($b)[1]),
                        'postable' => in_array($b['status'], ['draft', 'review', 'approved'], true) && !$viaReceipt, 'post_in_receipts' => $viaReceipt && !$posted],
             'lines' => $lines, 'payments' => $pays, 'credits' => $credits, 'files' => FinFiles::list($db, $companyId, 'bill', $id),
         ];
@@ -202,7 +283,7 @@ final class FinPayables
         return [$lines, $netT, $vatT];
     }
 
-    /** Create or edit a draft bill. $in: id?, supplier_id, number, vendor_vat?, issued, due?, notes?, lines[] */
+    /** Create or edit a draft bill. $in: id?, supplier_id, number, vendor_vat?, issued, due?, currency?, exchange_rate?, notes?, lines[] */
     public static function saveBill(PDO $db, int $companyId, int $userId, string $role, array $in): int
     {
         if (!Fin::canWrite($role)) throw new FinForbidden('You have read-only access to Finance.');
@@ -223,7 +304,10 @@ final class FinPayables
         $notes = mb_substr(trim((string)($in['notes'] ?? '')), 0, 2000);
         [$lines, $netC, $vatC] = self::cleanBillLines($db, $companyId, (array)($in['lines'] ?? []));
         $totalC = $netC + $vatC;
-        return Fin::atomic($db, function () use ($db, $companyId, $userId, $id, $sup, $number, $issued, $due, $vat, $notes, $lines, $netC, $vatC, $totalC) {
+        [$cur, $rate] = self::docCurrency($db, $companyId, $in, $issued);
+        $fxSet = ApFx::ready($db) ? ', currency = ?, exchange_rate = ?' : '';
+        $fxArgs = ApFx::ready($db) ? [$cur, $rate] : [];
+        return Fin::atomic($db, function () use ($db, $companyId, $userId, $id, $sup, $number, $issued, $due, $vat, $notes, $lines, $netC, $vatC, $totalC, $cur, $rate, $fxSet, $fxArgs) {
             $hash = sha1($number . '|' . $issued . '|' . number_format($totalC / 100, 2, '.', '') . '|' . $sup);
             $st = $db->prepare("SELECT id FROM ap_bills WHERE company_id = ? AND supplier_id = ? AND vendor_invoice_number = ? AND id <> ? AND status <> 'blocked' LIMIT 1");
             $st->execute([$companyId, $sup, $number, $id]);
@@ -235,21 +319,22 @@ final class FinPayables
                 if ($s === false) throw new FinUserError('That bill was not found.');
                 if (!in_array($s, ['draft', 'review', 'approved'], true)) throw new FinUserError('A posted bill cannot change. Record a supplier credit note to correct it.', 409);
                 $db->prepare("UPDATE ap_bills SET supplier_id = ?, vendor_invoice_number = ?, vendor_vat = ?, issue_date = ?, due_date = ?, subtotal = ?, tax = ?, total = ?,
-                                     hash_fingerprint = ?, notes = ?, updated_at = NOW() WHERE id = ? AND company_id = ?")
-                   ->execute([$sup, $number, $vat ?: null, $issued, $due, Fin::rand($netC), Fin::rand($vatC), Fin::rand($totalC), $hash, $notes ?: null, $id, $companyId]);
+                                     hash_fingerprint = ?, notes = ?$fxSet, updated_at = NOW() WHERE id = ? AND company_id = ?")
+                   ->execute(array_merge([$sup, $number, $vat ?: null, $issued, $due, Fin::rand($netC), Fin::rand($vatC), Fin::rand($totalC), $hash, $notes ?: null], $fxArgs, [$id, $companyId]));
                 $db->prepare("DELETE FROM ap_bill_lines WHERE bill_id = ?")->execute([$id]);
             } else {
                 $db->prepare("INSERT INTO ap_bills (company_id, supplier_id, vendor_invoice_number, vendor_vat, issue_date, due_date, currency, subtotal, tax, total, status, hash_fingerprint, notes, created_by, created_at)
-                              VALUES (?, ?, ?, ?, ?, ?, 'ZAR', ?, ?, ?, 'draft', ?, ?, ?, NOW())")
-                   ->execute([$companyId, $sup, $number, $vat ?: null, $issued, $due, Fin::rand($netC), Fin::rand($vatC), Fin::rand($totalC), $hash, $notes ?: null, $userId]);
+                              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, NOW())")
+                   ->execute([$companyId, $sup, $number, $vat ?: null, $issued, $due, $cur, Fin::rand($netC), Fin::rand($vatC), Fin::rand($totalC), $hash, $notes ?: null, $userId]);
                 $id = (int)$db->lastInsertId();
+                if ($fxArgs) $db->prepare("UPDATE ap_bills SET exchange_rate = ? WHERE id = ?")->execute([$rate, $id]);
             }
             $ins = $db->prepare("INSERT INTO ap_bill_lines (bill_id, item_description, quantity, unit, unit_price, discount, tax_rate, line_total, sort_order, gl_account_id, project_board_id, project_item_id, inventory_item_id)
                                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
             foreach ($lines as $i => $l) {
                 $ins->execute([$id, $l['description'], $l['qty'], $l['unit'], $l['unit_price'], $l['discount'], $l['tax_rate'], Fin::rand($l['net']), $i, $l['account_id'], $l['board_id'], $l['item_id'], $l['inventory_item_id']]);
             }
-            Fin::audit($db, $companyId, $userId, 'ap_bill_saved', 'ap_bill', $id, ['number' => $number, 'total_cents' => $totalC]);
+            Fin::audit($db, $companyId, $userId, 'ap_bill_saved', 'ap_bill', $id, ['number' => $number, 'total_cents' => $totalC] + ($cur !== 'ZAR' ? ['currency' => $cur, 'exchange_rate' => $rate] : []));
             return $id;
         });
     }
@@ -262,11 +347,13 @@ final class FinPayables
     {
         if (!Fin::canWrite($role)) throw new FinForbidden('You have read-only access to Finance.');
         Fin::atomic($db, function () use ($db, $companyId, $userId, $id, $viaReceipts) {
-            $st = $db->prepare("SELECT status, subtotal, tax, total, file_id FROM ap_bills WHERE id = ? AND company_id = ? FOR UPDATE");
+            $st = $db->prepare("SELECT * FROM ap_bills WHERE id = ? AND company_id = ? FOR UPDATE");
             $st->execute([$id, $companyId]);
             $b = $st->fetch(PDO::FETCH_ASSOC);
             if (!$b) throw new FinUserError('That bill was not found.');
             if (in_array($b['status'], ['posted', 'paid'], true)) throw new FinUserError('This bill is already in the books.', 409);
+            $cur = strtoupper(trim((string)($b['currency'] ?? ''))) ?: 'ZAR';
+            if ($cur !== 'ZAR' && ApFx::of($b)[0] === 'ZAR') throw new FinUserError("Enter the exchange rate (rand for one $cur) before posting this bill.");
             if (!$viaReceipts && self::receiptFile($db, $companyId, $id, $b['file_id'])) {
                 throw new FinUserError('This bill was made from a receipt — post it from the receipt in Receipts, where its checks run.', 409);
             }
@@ -322,12 +409,13 @@ final class FinPayables
     /** Open (posted) bills of a supplier with their balances — every one, not only the latest page. */
     public static function openBills(PDO $db, int $companyId, int $supplierId): array
     {
-        $st = $db->prepare("SELECT b.id, b.vendor_invoice_number, b.issue_date, b.due_date, b.total, (b.total - " . self::PAID . " - " . self::CREDITED . ") balance
+        $st = $db->prepare("SELECT b.id, b.vendor_invoice_number, b.issue_date, b.due_date, b.total, b.currency, " . self::billFx($db) . " fx, (b.total - " . self::PAID . " - " . self::CREDITED . ") balance
                               FROM ap_bills b WHERE b.company_id = ? AND b.supplier_id = ? AND b.status = 'posted' AND b.journal_id IS NOT NULL
                             HAVING balance > 0.005 ORDER BY COALESCE(b.due_date, b.issue_date), b.id");
         $st->execute([$companyId, $supplierId]);
         return array_map(fn($r) => ['id' => (int)$r['id'], 'number' => (string)$r['vendor_invoice_number'], 'issued' => $r['issue_date'], 'due' => $r['due_date'],
-                                    'total' => round((float)$r['total'], 2), 'balance' => round((float)$r['balance'], 2)], $st->fetchAll(PDO::FETCH_ASSOC));
+                                    'total' => round((float)$r['total'], 2), 'balance' => round((float)$r['balance'], 2),
+                                    'currency' => strtoupper((string)($r['currency'] ?: 'ZAR')), 'rate' => (float)$r['fx']], $st->fetchAll(PDO::FETCH_ASSOC));
     }
 
     // -------------------------------------------------------------- payments
@@ -343,22 +431,26 @@ final class FinPayables
         $sql = implode(' AND ', $where);
         $per = 50;
         $page = max(1, (int)($f['page'] ?? 1));
-        $st = $db->prepare("SELECT COUNT(*), COALESCE(SUM(p.amount), 0) FROM ap_payments p LEFT JOIN crm_accounts ca ON ca.id = p.supplier_id WHERE $sql");
+        $pfx = ApFx::ready($db) ? "(CASE WHEN COALESCE(p.currency, 'ZAR') = 'ZAR' THEN 1 ELSE COALESCE(NULLIF(p.exchange_rate, 0), 1) END)" : '1';
+        $st = $db->prepare("SELECT COUNT(*), COALESCE(SUM(p.amount * $pfx), 0) FROM ap_payments p LEFT JOIN crm_accounts ca ON ca.id = p.supplier_id WHERE $sql");
         $st->execute($args);
         [$total, $sum] = $st->fetch(PDO::FETCH_NUM);
         $st = $db->prepare("SELECT p.id, p.supplier_id, p.amount, p.payment_date, p.method, p.reference, p.journal_id, COALESCE(ca.name, '(deleted supplier)') supplier, ba.name bank,
+                                   " . (ApFx::ready($db) ? 'p.currency' : "'ZAR'") . " currency, $pfx fx,
                                    (SELECT GROUP_CONCAT(b.vendor_invoice_number SEPARATOR ', ') FROM ap_payment_allocations apa JOIN ap_bills b ON b.id = apa.bill_id WHERE apa.ap_payment_id = p.id) bills
                               FROM ap_payments p LEFT JOIN crm_accounts ca ON ca.id = p.supplier_id LEFT JOIN gl_bank_accounts ba ON ba.id = p.bank_account_id AND ba.company_id = p.company_id
                              WHERE $sql ORDER BY p.payment_date DESC, p.id DESC LIMIT $per OFFSET " . (($page - 1) * $per));
         $st->execute($args);
         $rows = array_map(fn($r) => ['id' => (int)$r['id'], 'supplier_id' => (int)$r['supplier_id'], 'supplier' => (string)$r['supplier'], 'amount' => round((float)$r['amount'], 2),
                                      'date' => $r['payment_date'], 'method' => (string)$r['method'], 'reference' => (string)($r['reference'] ?? ''), 'journal_id' => $r['journal_id'] ? (int)$r['journal_id'] : null,
-                                     'bank' => (string)($r['bank'] ?? ''), 'bills' => (string)($r['bills'] ?? '')], $st->fetchAll(PDO::FETCH_ASSOC));
+                                     'bank' => (string)($r['bank'] ?? ''), 'bills' => (string)($r['bills'] ?? ''),
+                                     'currency' => strtoupper((string)($r['currency'] ?: 'ZAR')), 'rate' => (float)$r['fx']], $st->fetchAll(PDO::FETCH_ASSOC));
         return ['rows' => $rows, 'total' => (int)$total, 'sum' => round((float)$sum, 2), 'page' => $page, 'per' => $per];
     }
 
     /**
-     * Pay one or more bills of a supplier. $in: supplier_id, date, bank_account_id?, method, reference?, notes?, allocations[{bill_id, amount}], key.
+     * Pay one or more bills of a supplier, all in one currency. $in: supplier_id, date, bank_account_id?, method, reference?, notes?,
+     * allocations[{bill_id, amount}] (in the bills' currency), exchange_rate? (rand per unit on the payment date, for foreign bills), key.
      * @return array{payment_id:int, duplicate:bool}
      */
     public static function pay(PDO $db, int $companyId, int $userId, string $role, array $in): array
@@ -373,6 +465,7 @@ final class FinPayables
         $notes = mb_substr(trim((string)($in['notes'] ?? '')), 0, 2000);
         $key = substr(preg_replace('/[^A-Za-z0-9:._-]/', '', (string)($in['key'] ?? '')), 0, 64);
         $bank = (int)($in['bank_account_id'] ?? 0) ?: null;
+        $rateIn = self::rateIn($in['exchange_rate'] ?? null);
         $per = [];
         foreach ((array)($in['allocations'] ?? []) as $a) {
             $b = (int)($a['bill_id'] ?? 0);
@@ -381,7 +474,7 @@ final class FinPayables
             if ($b && $c > 0) $per[$b] = ($per[$b] ?? 0) + $c;
         }
         if (!$per) throw new FinUserError('Enter how much is paid against at least one bill.');
-        return Fin::atomic($db, function () use ($db, $companyId, $userId, $sup, $date, $method, $ref, $notes, $key, $bank, $per) {
+        return Fin::atomic($db, function () use ($db, $companyId, $userId, $sup, $date, $method, $ref, $notes, $key, $bank, $per, $rateIn) {
             if ($key !== '') {
                 $st = $db->prepare("SELECT id FROM ap_payments WHERE company_id = ? AND idempotency_key = ? LIMIT 1");
                 $st->execute([$companyId, $key]);
@@ -397,13 +490,28 @@ final class FinPayables
             }
             // Lock every bill first (ascending id → no deadlocks), then read balances under the locks.
             ksort($per);
-            $lock = $db->prepare("SELECT id, supplier_id, status, journal_id, total, vendor_invoice_number FROM ap_bills WHERE id = ? AND company_id = ? FOR UPDATE");
+            $lock = $db->prepare("SELECT * FROM ap_bills WHERE id = ? AND company_id = ? FOR UPDATE");
             $bills = [];
             foreach (array_keys($per) as $b) {
                 $lock->execute([$b, $companyId]);
                 $row = $lock->fetch(PDO::FETCH_ASSOC);
                 if (!$row) throw new FinUserError("Bill #$b was not found.");
                 $bills[$b] = $row;
+            }
+            // one currency per payment, at the rate on the payment date
+            $curs = array_values(array_unique(array_map(fn($r) => strtoupper(trim((string)($r['currency'] ?? ''))) ?: 'ZAR', $bills)));
+            if (count($curs) > 1) throw new FinUserError('These bills are in different currencies (' . implode(', ', $curs) . '). Pay each currency separately.');
+            $cur = $curs[0];
+            $payRate = null;
+            if ($cur !== 'ZAR') {
+                if (!ApFx::ready($db)) throw new FinUserError('Payments in other currencies need a database update that has not run yet. Open Finance once and try again.');
+                $payRate = $rateIn;
+                if ($payRate === null) {
+                    require_once __DIR__ . '/CurrencyService.php';
+                    $payRate = (new CurrencyService($db, $companyId))->getRate($cur, $date);
+                    $payRate = $payRate && $payRate > 0 ? round($payRate, Fin::FX_DP) : null;
+                }
+                if ($payRate === null) throw new FinUserError("Enter the exchange rate on the payment date: how many rand one $cur cost on $date.");
             }
             $paid = $db->prepare("SELECT COALESCE(SUM(amount), 0) FROM ap_payment_allocations WHERE bill_id = ? FOR UPDATE");
             $cred = $db->prepare("SELECT COALESCE(SUM(amount), 0) FROM vendor_credit_allocations WHERE bill_id = ? FOR UPDATE");
@@ -415,17 +523,18 @@ final class FinPayables
                 $paid->execute([$b]);
                 $cred->execute([$b]);
                 $leftC = (int)round((float)$row['total'] * 100) - (int)round((float)$paid->fetchColumn() * 100) - (int)round((float)$cred->fetchColumn() * 100);
-                if ($c > $leftC) throw new FinUserError('That is more than the ' . Fin::money($leftC / 100) . " still owing on bill $label.");
+                if ($c > $leftC) throw new FinUserError('That is more than the ' . Fin::moneyIn($leftC / 100, $cur) . " still owing on bill $label.");
             }
             $total = array_sum($per);
-            $db->prepare("INSERT INTO ap_payments (company_id, supplier_id, bank_account_id, amount, payment_date, method, reference, notes, idempotency_key, created_by, created_at)
-                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())")
-               ->execute([$companyId, $sup, $bank, Fin::rand($total), $date, $method, $ref !== '' ? $ref : null, $notes !== '' ? $notes : null, $key !== '' ? $key : null, $userId]);
+            $db->prepare("INSERT INTO ap_payments (company_id, supplier_id, bank_account_id, amount, payment_date, method, reference, notes, idempotency_key, exchange_rate, created_by, created_at)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())")
+               ->execute([$companyId, $sup, $bank, Fin::rand($total), $date, $method, $ref !== '' ? $ref : null, $notes !== '' ? $notes : null, $key !== '' ? $key : null, $payRate, $userId]);
             $pid = (int)$db->lastInsertId();
+            if ($cur !== 'ZAR') $db->prepare("UPDATE ap_payments SET currency = ? WHERE id = ?")->execute([$cur, $pid]);
             $ins = $db->prepare("INSERT INTO ap_payment_allocations (ap_payment_id, bill_id, amount, created_at) VALUES (?, ?, ?, NOW())");
             foreach ($per as $b => $c) $ins->execute([$pid, $b, Fin::rand($c)]);
             (new PostingService($db, $companyId, $userId))->postSupplierPayment($pid);
-            Fin::audit($db, $companyId, $userId, 'supplier_payment_recorded', 'ap_payment', $pid, ['supplier_id' => $sup, 'total_cents' => $total, 'bills' => array_keys($per)]);
+            Fin::audit($db, $companyId, $userId, 'supplier_payment_recorded', 'ap_payment', $pid, ['supplier_id' => $sup, 'total_cents' => $total, 'bills' => array_keys($per)] + ($cur !== 'ZAR' ? ['currency' => $cur, 'exchange_rate' => $payRate] : []));
             return ['payment_id' => $pid, 'duplicate' => false];
         });
     }
@@ -452,7 +561,8 @@ final class FinPayables
         $status = $r['status'] === 'cancelled' ? 'cancelled' : (!$posted ? 'draft' : ($left > 0.005 ? 'open' : 'applied'));
         return ['id' => (int)$r['id'], 'number' => (string)$r['credit_number'], 'supplier_id' => (int)$r['supplier_id'], 'supplier' => (string)($r['supplier'] ?? ''),
                 'date' => $r['issue_date'], 'total' => round((float)$r['total'], 2), 'allocated' => round((float)$r['allocated'], 2), 'remaining' => $left,
-                'status' => $status, 'posted' => $posted, 'journal_id' => $posted ? (int)$r['journal_id'] : null, 'reason' => (string)($r['reason_code'] ?? ''), 'notes' => (string)($r['notes'] ?? '')];
+                'status' => $status, 'posted' => $posted, 'journal_id' => $posted ? (int)$r['journal_id'] : null, 'reason' => (string)($r['reason_code'] ?? ''), 'notes' => (string)($r['notes'] ?? ''),
+                'currency' => self::fxOut($r)['currency'], 'exchange_rate' => self::fxOut($r)['rate']];
     }
 
     public static function credit(PDO $db, int $companyId, int $id): array
@@ -473,12 +583,15 @@ final class FinPayables
         $st = $db->prepare("SELECT vca.bill_id, vca.amount, b.vendor_invoice_number FROM vendor_credit_allocations vca JOIN ap_bills b ON b.id = vca.bill_id WHERE vca.credit_id = ? AND b.company_id = ?");
         $st->execute([$id, $companyId]);
         require_once __DIR__ . '/FinFiles.php';
+        $cur = self::fxOut($r)['currency'];
         return ['credit' => self::creditRow($r), 'lines' => $lines,
                 'allocations' => array_map(fn($a) => ['bill_id' => (int)$a['bill_id'], 'number' => (string)$a['vendor_invoice_number'], 'amount' => round((float)$a['amount'], 2)], $st->fetchAll(PDO::FETCH_ASSOC)),
-                'open_bills' => self::openBills($db, $companyId, (int)$r['supplier_id']), 'files' => FinFiles::list($db, $companyId, 'vendor_credit', $id)];
+                // a credit is applied to bills in its own currency
+                'open_bills' => array_values(array_filter(self::openBills($db, $companyId, (int)$r['supplier_id']), fn($b) => $b['currency'] === $cur)),
+                'files' => FinFiles::list($db, $companyId, 'vendor_credit', $id)];
     }
 
-    /** Create or edit a draft supplier credit. $in: id?, supplier_id, number, date, reason?, notes?, lines[] */
+    /** Create or edit a draft supplier credit. $in: id?, supplier_id, number, date, currency?, exchange_rate?, reason?, notes?, lines[] */
     public static function saveCredit(PDO $db, int $companyId, int $userId, string $role, array $in): int
     {
         if (!Fin::canWrite($role)) throw new FinForbidden('You have read-only access to Finance.');
@@ -494,7 +607,8 @@ final class FinPayables
         $reason = in_array($in['reason'] ?? '', ['return', 'discount', 'correction', 'damaged', 'cancellation', 'other'], true) ? $in['reason'] : 'other';
         $notes = mb_substr(trim((string)($in['notes'] ?? '')), 0, 2000);
         [$lines, $netC, $vatC] = self::cleanBillLines($db, $companyId, (array)($in['lines'] ?? []), true);
-        return Fin::atomic($db, function () use ($db, $companyId, $userId, $id, $sup, $number, $date, $reason, $notes, $lines, $netC, $vatC) {
+        [$cur, $rate] = self::docCurrency($db, $companyId, $in, $date);
+        return Fin::atomic($db, function () use ($db, $companyId, $userId, $id, $sup, $number, $date, $reason, $notes, $lines, $netC, $vatC, $cur, $rate) {
             $st = $db->prepare("SELECT id FROM vendor_credits WHERE company_id = ? AND credit_number = ? AND id <> ?");
             $st->execute([$companyId, $number, $id]);
             if ($st->fetchColumn()) throw new FinUserError("Credit note $number is already captured.");
@@ -507,15 +621,17 @@ final class FinPayables
                 $db->prepare("UPDATE vendor_credits SET supplier_id = ?, credit_number = ?, issue_date = ?, subtotal = ?, tax = ?, total = ?, notes = ?, reason_code = ? WHERE id = ? AND company_id = ?")
                    ->execute([$sup, $number, $date, Fin::rand($netC), Fin::rand($vatC), Fin::rand($netC + $vatC), $notes ?: null, $reason, $id, $companyId]);
                 $db->prepare("DELETE FROM vendor_credit_lines WHERE credit_id = ?")->execute([$id]);
+                if (ApFx::ready($db)) $db->prepare("UPDATE vendor_credits SET currency = ?, exchange_rate = ? WHERE id = ? AND company_id = ?")->execute([$cur, $rate, $id, $companyId]);
             } else {
                 $db->prepare("INSERT INTO vendor_credits (company_id, supplier_id, credit_number, issue_date, status, subtotal, tax, total, notes, reason_code, created_by, created_at)
                               VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, NOW())")
                    ->execute([$companyId, $sup, $number, $date, Fin::rand($netC), Fin::rand($vatC), Fin::rand($netC + $vatC), $notes ?: null, $reason, $userId]);
                 $id = (int)$db->lastInsertId();
+                if (ApFx::ready($db)) $db->prepare("UPDATE vendor_credits SET currency = ?, exchange_rate = ? WHERE id = ?")->execute([$cur, $rate, $id]);
             }
             $ins = $db->prepare("INSERT INTO vendor_credit_lines (credit_id, item_description, quantity, unit, unit_price, discount, tax_rate, line_total, gl_account_id, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
             foreach ($lines as $i => $l) $ins->execute([$id, $l['description'], $l['qty'], $l['unit'], $l['unit_price'], $l['discount'], $l['tax_rate'], Fin::rand($l['net']), $l['account_id'], $i]);
-            Fin::audit($db, $companyId, $userId, 'vendor_credit_saved', 'vendor_credit', $id, ['number' => $number, 'total_cents' => $netC + $vatC]);
+            Fin::audit($db, $companyId, $userId, 'vendor_credit_saved', 'vendor_credit', $id, ['number' => $number, 'total_cents' => $netC + $vatC] + ($cur !== 'ZAR' ? ['currency' => $cur, 'exchange_rate' => $rate] : []));
             return $id;
         });
     }
@@ -557,9 +673,11 @@ final class FinPayables
             $st = $db->prepare("SELECT COALESCE(SUM(amount), 0) FROM vendor_credit_allocations WHERE credit_id = ? FOR UPDATE");
             $st->execute([$id]);
             $leftC = (int)round((float)$c['total'] * 100) - (int)round((float)$st->fetchColumn() * 100);
-            if (array_sum($per) > $leftC) throw new FinUserError('Only ' . Fin::money($leftC / 100) . ' of this credit is left to apply.');
+            $cur = self::fxOut($c)['currency'];
+            if (array_sum($per) > $leftC) throw new FinUserError('Only ' . Fin::moneyIn($leftC / 100, $cur) . ' of this credit is left to apply.');
             ksort($per);
-            $lock = $db->prepare("SELECT supplier_id, status, journal_id, total, vendor_invoice_number FROM ap_bills WHERE id = ? AND company_id = ? FOR UPDATE");
+            $lock = $db->prepare("SELECT * FROM ap_bills WHERE id = ? AND company_id = ? FOR UPDATE");
+            $posting = new PostingService($db, $companyId, $userId);
             $paid = $db->prepare("SELECT COALESCE(SUM(amount), 0) FROM ap_payment_allocations WHERE bill_id = ?");
             $cred = $db->prepare("SELECT COALESCE(SUM(amount), 0) FROM vendor_credit_allocations WHERE bill_id = ?");
             $ins = $db->prepare("INSERT INTO vendor_credit_allocations (credit_id, bill_id, amount, created_at) VALUES (?, ?, ?, NOW())");
@@ -570,11 +688,15 @@ final class FinPayables
                 $label = $row['vendor_invoice_number'] ?: "#$b";
                 if ((int)$row['supplier_id'] !== (int)$c['supplier_id']) throw new FinUserError("Bill $label belongs to another supplier.");
                 if ($row['status'] !== 'posted' || !$row['journal_id']) throw new FinUserError("Bill $label is not open.");
+                $billCur = strtoupper(trim((string)($row['currency'] ?? ''))) ?: 'ZAR';
+                if ($billCur !== $cur) throw new FinUserError("Bill $label is in $billCur and this credit is in $cur. A credit is applied to bills in its own currency.");
                 $paid->execute([$b]);
                 $cred->execute([$b]);
                 $owe = (int)round((float)$row['total'] * 100) - (int)round((float)$paid->fetchColumn() * 100) - (int)round((float)$cred->fetchColumn() * 100);
-                if ($amt > $owe) throw new FinUserError('That is more than the ' . Fin::money($owe / 100) . " still owing on bill $label.");
+                if ($amt > $owe) throw new FinUserError('That is more than the ' . Fin::moneyIn($owe / 100, $cur) . " still owing on bill $label.");
                 $ins->execute([$id, $b, Fin::rand($amt)]);
+                // the credit and the bill can carry different rates: the rand difference is realised FX
+                if ($cur !== 'ZAR') $posting->postVendorCreditFx((int)$db->lastInsertId());
                 if ($owe - $amt <= 0) {
                     $db->prepare("UPDATE ap_bills SET status = 'paid' WHERE id = ? AND company_id = ?")->execute([$b, $companyId]);
                     Fin::audit($db, $companyId, $userId, 'ap_bill_status_change', 'ap_bill', $b, ['from' => 'posted', 'to' => 'paid', 'credit_id' => $id]);
@@ -620,7 +742,7 @@ final class FinPayables
         if (trim($q) !== '') { $like = ' AND ca.name LIKE ?'; $args[] = '%' . Fin::likeEscape(trim($q)) . '%'; }
         $st = $db->prepare("SELECT ca.id, ca.name, COUNT(*) n, SUM(t.balance) bal, SUM(CASE WHEN t.due_date < ? THEN t.balance ELSE 0 END) late, MIN(t.due_date) next_due,
                                    MAX(DATEDIFF(?, t.due_date)) worst
-                              FROM (SELECT b.id, b.supplier_id, b.due_date, (b.total - " . self::PAID . " - " . self::CREDITED . ") balance FROM ap_bills b
+                              FROM (SELECT b.id, b.supplier_id, b.due_date, (b.total - " . self::PAID . " - " . self::CREDITED . ") * " . self::billFx($db) . " balance FROM ap_bills b
                                      WHERE b.company_id = ? AND b.status = 'posted') t
                               JOIN crm_accounts ca ON ca.id = t.supplier_id
                              WHERE t.balance > 0.005$like GROUP BY ca.id, ca.name ORDER BY late DESC, bal DESC LIMIT 300");
@@ -633,36 +755,72 @@ final class FinPayables
     public static function aging(PDO $db, int $companyId, string $asOf): array
     {
         require_once __DIR__ . '/FinReceivables.php';
+        // in rand: a foreign bill's balance at its own rate
         $st = $db->prepare("
             SELECT b.id, b.supplier_id, b.due_date,
-                   b.total - COALESCE((SELECT SUM(apa.amount) FROM ap_payment_allocations apa JOIN ap_payments p ON p.id = apa.ap_payment_id
+                   (b.total - COALESCE((SELECT SUM(apa.amount) FROM ap_payment_allocations apa JOIN ap_payments p ON p.id = apa.ap_payment_id
                                         WHERE apa.bill_id = b.id AND p.payment_date <= ? AND p.journal_id IS NOT NULL), 0)
                            - COALESCE((SELECT SUM(vca.amount) FROM vendor_credit_allocations vca JOIN vendor_credits vc ON vc.id = vca.credit_id
-                                        WHERE vca.bill_id = b.id AND vc.issue_date <= ? AND vc.journal_id IS NOT NULL AND vc.status <> 'cancelled'), 0) bal
+                                        WHERE vca.bill_id = b.id AND vc.issue_date <= ? AND vc.journal_id IS NOT NULL AND vc.status <> 'cancelled'), 0)) * " . self::billFx($db) . " bal
               FROM ap_bills b
              WHERE b.company_id = ? AND b.issue_date <= ? AND b.journal_id IS NOT NULL AND b.status IN ('posted','paid')");
         $st->execute([$asOf, $asOf, $companyId, $asOf]);
         return FinReceivables::bucketise($db, $companyId, $st->fetchAll(PDO::FETCH_ASSOC), $asOf, 'supplier_id');
     }
 
-    /** Supplier statement: bills, payments and credits (posted) with a running balance owed. */
+    /**
+     * Supplier statement: bills, payments and credits (posted) with a running
+     * balance owed. In the supplier's currency when all their documents are in
+     * one other currency; otherwise in rand, as the ledger holds it: foreign
+     * documents at their rates, a foreign payment at what it took off
+     * payables, and the exchange difference when a credit was applied to a
+     * bill at another rate.
+     */
     public static function statement(PDO $db, int $companyId, int $supplierId, string $from, string $to): array
     {
         $st = $db->prepare("SELECT id, name FROM crm_accounts WHERE id = ? AND company_id = ?");
         $st->execute([$supplierId, $companyId]);
         $sup = $st->fetch(PDO::FETCH_ASSOC);
         if (!$sup) throw new FinUserError('That supplier was not found.');
+        $fx = ApFx::ready($db);
+        $cur = 'ZAR';
+        if ($fx) {
+            $st = $db->prepare("SELECT DISTINCT c FROM (SELECT COALESCE(currency, 'ZAR') c FROM ap_bills WHERE company_id = ? AND supplier_id = ? AND journal_id IS NOT NULL
+                                 UNION SELECT COALESCE(currency, 'ZAR') FROM vendor_credits WHERE company_id = ? AND supplier_id = ? AND journal_id IS NOT NULL) t");
+            $st->execute([$companyId, $supplierId, $companyId, $supplierId]);
+            $curs = array_map('strtoupper', $st->fetchAll(PDO::FETCH_COLUMN));
+            if (count($curs) === 1) $cur = $curs[0];
+        }
+        $own = $cur !== 'ZAR' || !$fx;
+        $args = [$companyId, $supplierId, $companyId, $supplierId, $companyId, $supplierId];
+        if ($own) {
+            $bill = 'b.total'; $pay = 'p.amount'; $credit = 'vc.total'; $fxRows = '';
+        } else {
+            $apCode = (new AccountsMap($db, $companyId))->code('finance_ap_account_id');
+            $bill = 'ROUND(b.total * ' . self::billFx($db) . ', 2)';
+            $credit = "ROUND(vc.total * (CASE WHEN COALESCE(vc.currency, 'ZAR') = 'ZAR' THEN 1 ELSE COALESCE(NULLIF(vc.exchange_rate, 0), 1) END), 2)";
+            $pay = "CASE WHEN COALESCE(p.currency, 'ZAR') = 'ZAR' THEN p.amount
+                         ELSE (SELECT COALESCE(SUM(jl.debit - jl.credit), 0) FROM journal_lines jl WHERE jl.journal_id = p.journal_id AND jl.account_code = " . $db->quote($apCode) . ") END";
+            $fxRows = "UNION ALL
+              SELECT je.entry_date, 4, 'fx', je.reference, 'Exchange difference on a credit applied', SUM(jl.debit), SUM(jl.credit)
+                FROM journal_entries je JOIN journal_lines jl ON jl.journal_id = je.id
+               WHERE je.company_id = ? AND je.ref_type = 'vendor_credit_fx' AND je.status = 'posted' AND je.reversed_by_journal_id IS NULL
+                 AND jl.account_code = ? AND jl.supplier_id = ?
+               GROUP BY je.id, je.entry_date, je.reference";
+            array_push($args, $companyId, $apCode, $supplierId);
+        }
         $st = $db->prepare("SELECT d, k, kind, ref, descr, debit, credit FROM (
-              SELECT b.issue_date d, 1 k, 'bill' kind, b.vendor_invoice_number ref, CONCAT('Bill ', b.vendor_invoice_number) descr, 0 debit, b.total credit
+              SELECT b.issue_date d, 1 k, 'bill' kind, b.vendor_invoice_number ref, CONCAT('Bill ', b.vendor_invoice_number) descr, 0 debit, $bill credit
                 FROM ap_bills b WHERE b.company_id = ? AND b.supplier_id = ? AND b.journal_id IS NOT NULL AND b.status IN ('posted','paid')
               UNION ALL
-              SELECT p.payment_date, 2, 'payment', COALESCE(NULLIF(p.reference, ''), CONCAT('Payment ', p.id)), 'Payment', p.amount, 0
+              SELECT p.payment_date, 2, 'payment', COALESCE(NULLIF(p.reference, ''), CONCAT('Payment ', p.id)), 'Payment', $pay, 0
                 FROM ap_payments p WHERE p.company_id = ? AND p.supplier_id = ? AND p.journal_id IS NOT NULL
               UNION ALL
-              SELECT vc.issue_date, 3, 'credit', vc.credit_number, CONCAT('Credit note ', vc.credit_number), vc.total, 0
+              SELECT vc.issue_date, 3, 'credit', vc.credit_number, CONCAT('Credit note ', vc.credit_number), $credit, 0
                 FROM vendor_credits vc WHERE vc.company_id = ? AND vc.supplier_id = ? AND vc.journal_id IS NOT NULL AND vc.status <> 'cancelled'
+              $fxRows
             ) t ORDER BY d, k, ref");
-        $st->execute([$companyId, $supplierId, $companyId, $supplierId, $companyId, $supplierId]);
+        $st->execute($args);
         $open = 0; $run = 0; $lines = [];
         foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
             $owe = (int)round((float)$r['credit'] * 100) - (int)round((float)$r['debit'] * 100);
@@ -676,7 +834,8 @@ final class FinPayables
         if (!$lines) $run = $open;
         $ag = self::aging($db, $companyId, $to);
         $mine = array_values(array_filter($ag['rows'], fn($r) => $r['id'] === $supplierId))[0] ?? null;
-        return ['supplier' => ['id' => (int)$sup['id'], 'name' => (string)$sup['name']], 'from' => $from, 'to' => $to, 'opening' => $open / 100, 'closing' => $run / 100, 'lines' => $lines, 'aging' => $mine];
+        return ['supplier' => ['id' => (int)$sup['id'], 'name' => (string)$sup['name']], 'from' => $from, 'to' => $to, 'opening' => $open / 100, 'closing' => $run / 100, 'lines' => $lines,
+                'currency' => $cur, 'aging' => $cur === 'ZAR' ? $mine : null];
     }
 
     // ------------------------------------------------------ three-way match

@@ -48,6 +48,8 @@ assert_eq('004512', $f['invoice_number'], 'slip number');
 assert_eq('4987654321', $f['vendor_vat'], 'VAT Reg No');
 assert_cents(1050.00, $f['total'], '"1 050,00"');
 assert_cents(136.96, $f['tax'], 'VAT worked out of an inclusive total (15/115)');
+$f16 = RcParse::fields("Engen Fourways\nTax Invoice\nTotal incl VAT  1 160,00\nVAT Reg No 4987654321\n", $T, 16.0);
+assert_cents(160.00, $f16['tax'], 'at a 16% standard rate the inclusive total splits 16/116');
 assert_eq([], $f['lines'], 'items that do not add up are not kept');
 
 // ---------------------------------------------------------------- a supplier invoice: excl. VAT, due date

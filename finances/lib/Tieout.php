@@ -124,19 +124,26 @@ class Tieout
     // differences before ever being posted).
     public function apSubledger(string $asOf): float
     {
+        // Rand documents here; documents in another currency below (ApFx), at
+        // the rand amounts the engine posts for them.
+        require_once __DIR__ . '/ApFx.php';
+        $fx = ApFx::ready($this->db);
+        $zarBill = " AND COALESCE(currency, 'ZAR') = 'ZAR'";
+        $zarDoc = $fx ? $zarBill : '';
+
         $bills = (float)$this->scalar("
             SELECT COALESCE(SUM(total),0)
             FROM ap_bills
             WHERE company_id = ? AND issue_date <= ?
               AND journal_id IS NOT NULL
-              AND status NOT IN ('draft','cancelled','void','blocked')
+              AND status NOT IN ('draft','cancelled','void','blocked')$zarBill
         ", [$this->companyId, $asOf]);
 
         $pay = (float)$this->scalar("
             SELECT COALESCE(SUM(amount),0)
             FROM ap_payments
             WHERE company_id = ? AND payment_date <= ?
-              AND journal_id IS NOT NULL
+              AND journal_id IS NOT NULL$zarDoc
         ", [$this->companyId, $asOf]);
 
         $vcr = (float)$this->scalar("
@@ -144,10 +151,32 @@ class Tieout
             FROM vendor_credits
             WHERE company_id = ? AND issue_date <= ?
               AND journal_id IS NOT NULL
-              AND status != 'cancelled'
+              AND status != 'cancelled'$zarDoc
         ", [$this->companyId, $asOf]);
 
-        return round($bills - $pay - $vcr, 2);
+        $foreign = 0.0;
+        if ($fx) {
+            // a foreign bill: what it posted less the share of every payment
+            // and credit applied by then; a foreign credit: what it posted less
+            // its share of every bill it was applied to (the difference between
+            // the two shares is the FX journal posted when it was applied)
+            $st = $this->db->prepare("SELECT * FROM ap_bills WHERE company_id = ? AND issue_date <= ? AND journal_id IS NOT NULL
+                                         AND status NOT IN ('draft','cancelled','void','blocked') AND COALESCE(currency, 'ZAR') <> 'ZAR'");
+            $st->execute([$this->companyId, $asOf]);
+            foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $b) {
+                [, $rate] = ApFx::of($b);
+                $foreign += ApFx::openZar((float)$b['total'], $rate, ApFx::billAllocations($this->db, (int)$b['id']), $asOf);
+            }
+            $st = $this->db->prepare("SELECT * FROM vendor_credits WHERE company_id = ? AND issue_date <= ? AND journal_id IS NOT NULL
+                                         AND status != 'cancelled' AND COALESCE(currency, 'ZAR') <> 'ZAR'");
+            $st->execute([$this->companyId, $asOf]);
+            foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $c) {
+                [, $rate] = ApFx::of($c);
+                $foreign -= ApFx::openZar((float)$c['total'], $rate, ApFx::creditAllocations($this->db, (int)$c['id']), $asOf);
+            }
+        }
+
+        return round($bills - $pay - $vcr + $foreign, 2);
     }
 
     private function scalar(string $sql, array $params)

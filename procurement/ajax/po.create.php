@@ -49,6 +49,10 @@ if (!$stmt->fetch()) {
     exit;
 }
 
+// a line without a rate takes the company's standard VAT rate
+require_once __DIR__ . '/../../finances/lib/TaxCodes.php';
+try { $stdVat = (new TaxCodes($DB, $companyId))->standardRatePercent(); } catch (Throwable $e) { $stdVat = 15.0; }
+
 try {
     $DB->beginTransaction();
     // Insert purchase order
@@ -64,7 +68,7 @@ try {
         $qty     = isset($ln['qty']) ? (float)$ln['qty'] : 1.0;
         $unit    = $ln['unit'] ?? 'ea';
         $price   = isset($ln['unit_price']) ? (float)$ln['unit_price'] : 0.0;
-        $taxRate = isset($ln['tax_rate']) ? (float)$ln['tax_rate'] : 15.0;
+        $taxRate = isset($ln['tax_rate']) ? (float)$ln['tax_rate'] : $stdVat;
         $glAcc   = isset($ln['gl_account_id']) && $ln['gl_account_id'] ? (int)$ln['gl_account_id'] : null;
         $stmtL = $DB->prepare(
             "INSERT INTO purchase_order_lines (po_id, description, qty, unit, unit_price, tax_rate, gl_account_id)
