@@ -29,19 +29,24 @@ class DocumentPdfService
      * Render the document, write it to storage/qi/... and (for invoices and
      * quotes) persist pdf_path on the row.
      *
+     * $asSent: the copy that goes to the customer (an email). Sending takes a
+     * document out of draft, so a draft is drawn without its "Draft" stamp,
+     * and that copy is not stored: the step that marks it sent files the
+     * final one.
+     *
      * @param string $type 'invoice' | 'quote' | 'credit_note'
-     * @return array{bytes:string, filename:string, number:string, customer_id:int, rel_path:string, abs_path:string}|null
+     * @return array{bytes:string, filename:string, number:string, customer_id:int, rel_path:?string, abs_path:?string}|null
      */
-    public static function render(PDO $db, int $companyId, string $type, int $docId): ?array
+    public static function render(PDO $db, int $companyId, string $type, int $docId, bool $asSent = false): ?array
     {
         try {
             switch ($type) {
                 case 'invoice':
-                    return self::renderInvoice($db, $companyId, $docId);
+                    return self::renderInvoice($db, $companyId, $docId, $asSent);
                 case 'quote':
-                    return self::renderQuote($db, $companyId, $docId);
+                    return self::renderQuote($db, $companyId, $docId, $asSent);
                 case 'credit_note':
-                    return self::renderCreditNote($db, $companyId, $docId);
+                    return self::renderCreditNote($db, $companyId, $docId, $asSent);
                 default:
                     error_log("DocumentPdfService::render: unknown type '$type'");
                     return null;
@@ -133,12 +138,18 @@ class DocumentPdfService
     // the same renderer as the designer and the on-screen paper (DocPdf)
     // ------------------------------------------------------------------
 
-    /** PDF bytes for a document as the company has designed it (no storage). */
-    public static function bytes(PDO $db, int $companyId, string $type, int $docId, ?array &$model = null): ?string
+    /**
+     * PDF bytes for a document as the company has designed it (no storage).
+     * $asSent: drawn as the customer receives it, without a "Draft" stamp.
+     */
+    public static function bytes(PDO $db, int $companyId, string $type, int $docId, ?array &$model = null, bool $asSent = false): ?string
     {
         $model = QiDocument::load($db, $companyId, $type, $docId);
         if ($model === null) {
             return null;
+        }
+        if ($asSent && ($model['status']['key'] ?? '') === 'draft') {
+            $model['status']['stamp'] = null;
         }
         $st = $db->prepare("SELECT * FROM companies WHERE id = ?");
         $st->execute([$companyId]);
@@ -148,12 +159,24 @@ class DocumentPdfService
         return DocPdf::render($model, $design);
     }
 
-    private static function renderType(PDO $db, int $companyId, string $type, int $docId): ?array
+    private static function renderType(PDO $db, int $companyId, string $type, int $docId, bool $asSent = false): ?array
     {
         $model = null;
-        $bytes = self::bytes($db, $companyId, $type, $docId, $model);
+        $bytes = self::bytes($db, $companyId, $type, $docId, $model, $asSent);
         if ($bytes === null || $model === null) {
             return null;
+        }
+        if ($asSent && ($model['status']['key'] ?? '') === 'draft') {
+            // still a draft until the email goes out: keep the stored copy as
+            // it is (marking it sent regenerates and files the final PDF)
+            return [
+                'bytes'       => $bytes,
+                'filename'    => self::safeCode($model['number']) . '.pdf',
+                'number'      => $model['number'],
+                'customer_id' => (int)$model['customer']['id'],
+                'rel_path'    => null,
+                'abs_path'    => null,
+            ];
         }
         $r = self::store($db, $companyId, $type, $model['number'], $bytes);
         $r['customer_id'] = (int)$model['customer']['id'];
@@ -168,20 +191,20 @@ class DocumentPdfService
         return $r;
     }
 
-    private static function renderInvoice(PDO $db, int $companyId, int $invoiceId): ?array
+    private static function renderInvoice(PDO $db, int $companyId, int $invoiceId, bool $asSent = false): ?array
     {
-        return self::renderType($db, $companyId, 'invoice', $invoiceId);
+        return self::renderType($db, $companyId, 'invoice', $invoiceId, $asSent);
     }
 
-    private static function renderQuote(PDO $db, int $companyId, int $quoteId): ?array
+    private static function renderQuote(PDO $db, int $companyId, int $quoteId, bool $asSent = false): ?array
     {
-        return self::renderType($db, $companyId, 'quote', $quoteId);
+        return self::renderType($db, $companyId, 'quote', $quoteId, $asSent);
     }
 
-    private static function renderCreditNote(PDO $db, int $companyId, int $creditNoteId): ?array
+    private static function renderCreditNote(PDO $db, int $companyId, int $creditNoteId, bool $asSent = false): ?array
     {
         // credit_notes has no pdf_path column — file storage + drive copy only.
-        return self::renderType($db, $companyId, 'credit_note', $creditNoteId);
+        return self::renderType($db, $companyId, 'credit_note', $creditNoteId, $asSent);
     }
 
     /** Write the PDF under storage/qi/{companyId}/{type}/ and describe it. */

@@ -115,7 +115,9 @@ final class QiMail
         try {
             $pdf = null;
             if (($opts['attach'] ?? true) !== false) {
-                $pdf = DocumentPdfService::render($db, $companyId, $type, $docId);
+                // the customer's copy: a quote is emailed before it is marked
+                // sent, and must not reach them stamped "Draft"
+                $pdf = DocumentPdfService::render($db, $companyId, $type, $docId, true);
                 if ($pdf === null || empty($pdf['bytes'])) throw new RuntimeException('The PDF could not be produced.');
             }
             $html = self::html($db, $companyId, $userId, $account['id'], $body);
