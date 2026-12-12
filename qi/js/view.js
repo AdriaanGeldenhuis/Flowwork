@@ -303,18 +303,17 @@
         } catch (e) { toastError(e); }
         return;
       case 'pay_link': return linkDialog('pay_link');
-      case 'mark_sent': return act('mark_sent', {}, { done: () => toast('Marked as sent') }).catch(() => {});
       case 'issue': {
         const ok = await dialog({ title: 'Issue without emailing?', body: 'The invoice becomes a tax invoice, is posted to the ledger and can be paid. Use this when you send the PDF yourself (WhatsApp, print).', confirm: 'Issue invoice' });
         if (ok) act('issue', {}, { done: () => toast('Invoice issued') }).catch(() => {});
         return;
       }
       case 'convert': {
-        const ok = await dialog({ title: 'Turn into an invoice?', body: V.raw_status === 'accepted' ? 'A draft invoice is made from this quote — lines, schedule and all. You can still change it before sending.' : 'The quote is marked as accepted and a draft invoice is made from it — lines, schedule and all.', confirm: 'Create invoice' });
+        const ok = await dialog({ title: 'Turn into an invoice?', body: (V.raw_status === 'accepted' ? 'An invoice is made from this quote' : 'The quote is marked as accepted and an invoice is made from it') + ' — lines, schedule and all. It is issued straight away (it goes into the ledger); you can still change it until a payment is recorded.', confirm: 'Create invoice' });
         if (!ok) return;
         try {
           const r = await act('convert', {}, { reload: false });
-          try { sessionStorage.setItem('qi-flash', 'Invoice ' + r.invoice_number + ' is ready — check it and send it.'); } catch (e) { /* private mode */ }
+          try { sessionStorage.setItem('qi-flash', 'Invoice ' + r.invoice_number + ' is issued — send it to the customer.'); } catch (e) { /* private mode */ }
           location.href = viewUrl('invoice', r.invoice_id);
         } catch (e) { /* toast shown */ }
         return;
@@ -348,7 +347,7 @@
         return modal('Mark uncollectible', field('Reason <small>(optional)</small>', '<input class="input" name="reason" maxlength="255">'), 'Mark uncollectible',
           { lead: 'The invoice stays in the ledger but leaves your follow-ups. Reopen it any time.', submit: async (f) => { await act('uncollectible', { reason: val(f, 'reason') }, { fail: (e) => { throw e; } }); toast('Marked uncollectible'); } });
       case 'reopen': {
-        const ok = await dialog({ title: V.raw_status === 'uncollectible' ? 'Reopen this invoice?' : 'Back to draft?', body: V.raw_status === 'uncollectible' ? 'It becomes an open invoice you can follow up again.' : 'The invoice leaves the ledger and becomes an editable draft with the same number. Issue it again when it is ready.', confirm: 'Reopen' });
+        const ok = await dialog({ title: 'Reopen this invoice?', body: V.raw_status === 'uncollectible' ? 'It becomes an open invoice you can follow up again.' : 'It is issued again with the same number: it goes back into the ledger and owes its full total.', confirm: 'Reopen' });
         if (ok) act('reopen', {}, { done: () => toast('Invoice reopened') }).catch(() => {});
         return;
       }
@@ -412,7 +411,6 @@
         <div class="fwm-dialog__body"><p class="fwm-dialog__lead">Documents are emailed from your own address, through Flowwork Mail, with the PDF attached — so replies come back to you and everything is filed in your Sent folder.</p>
           <div class="fwq-vw-choices">
             <a class="fwq-vw-choice" href="/mail/">${icon('mail')}<span><b>Set up Mail</b><small>Add your mailbox (with its SMTP server), then come back.</small></span></a>
-            ${T === 'quote' && V.raw_status === 'draft' ? `<button class="fwq-vw-choice" type="button" data-pick="mark_sent">${icon('check')}<span><b>Mark as sent</b><small>You will send the PDF yourself.</small></span></button>` : ''}
             ${T === 'invoice' && V.raw_status === 'draft' ? `<button class="fwq-vw-choice" type="button" data-pick="issue">${icon('check')}<span><b>Issue without emailing</b><small>You will send the PDF yourself.</small></span></button>` : ''}
             ${T !== 'credit_note' ? `<button class="fwq-vw-choice" type="button" data-pick="link">${icon('link')}<span><b>Copy the customer link</b><small>Paste it into WhatsApp or SMS.</small></span></button>` : ''}
             <button class="fwq-vw-choice" type="button" data-pick="pdf">${icon('download')}<span><b>Download the PDF</b></span></button>

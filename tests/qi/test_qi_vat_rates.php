@@ -1,10 +1,11 @@
 <?php
 /**
  * Adjustable VAT rates (Finance → Settings → VAT rates) and what a rate
- * change does to documents: new documents and drafts take the new rate,
- * issued invoices and their credit notes keep the rate they were issued
- * with, a draft saved before the change cannot be issued until it is
- * re-saved, and quotes convert / recurring invoices generate at the current
+ * change does to documents: new documents take the new rate, issued
+ * invoices and their credit notes keep the rate they were issued with, a
+ * draft left from before invoices were issued on save cannot be issued
+ * until it is re-saved (saving issues it at the new rate), and quotes
+ * convert / recurring invoices generate at the current
  * rate. An added rate (another country's VAT) is choosable per line and
  * posts VAT under its own code; switched off, it leaves new lines but stays
  * on the documents that use it. Purchases at the standard rate follow sales.
@@ -74,7 +75,11 @@ try {
     $aRow = $row('invoices', $a['id']);
     assert_cents(1150, $aRow['total'], 'invoice A issued at 15%');
 
-    $b = QiWriter::save($DB, $C, $U, 'invoice', ['customer_id' => $cust, 'issue_date' => date('Y-m-d'), 'rows' => [$item('Design', 2000)]]);
+    $n0 = QiWriter::save($DB, $C, $U, 'invoice', ['customer_id' => $cust, 'issue_date' => date('Y-m-d'), 'rows' => [$item('Setup', 100)]]);
+    assert_eq('sent', $row('invoices', $n0['id'])['status'], 'saving a new invoice issues it (no draft)');
+    assert_true(!empty($row('invoices', $n0['id'])['journal_id']), 'and posts it');
+    // a draft left from before invoices were issued on save
+    $b = ['id' => make_invoice($DB, $cust, [[1, 2000.00, 15, 'Design']])];
     assert_cents(2300, $row('invoices', $b['id'])['total'], 'draft B saved at 15%');
 
     $q = QiWriter::save($DB, $C, $U, 'quote', ['customer_id' => $cust, 'issue_date' => date('Y-m-d'), 'expiry_date' => date('Y-m-d', strtotime('+14 days')), 'rows' => [$item('Install', 3000)]]);
@@ -133,11 +138,11 @@ try {
     assert_eq('draft', $row('invoices', $b['id'])['status'], 'draft B stays a draft');
     $ed = $editorRows('invoice', $b['id']);
     assert_true(!isset($ed['rows'][0]['kept']), 'a draft keeps no old rate');
-    QiWriter::save($DB, $C, $U, 'invoice', ['id' => $b['id'], 'version' => $ed['version'], 'customer_id' => $cust, 'issue_date' => date('Y-m-d'), 'rows' => $ed['rows']]);
+    $saved = QiWriter::save($DB, $C, $U, 'invoice', ['id' => $b['id'], 'version' => $ed['version'], 'customer_id' => $cust, 'issue_date' => date('Y-m-d'), 'rows' => $ed['rows']]);
     assert_cents(2320, $row('invoices', $b['id'])['total'], 'draft B re-saved at 16%');
-    QiActions::issueInvoice($DB, $C, $U, $b['id']);
+    assert_true(!empty($saved['issued']), 'saving the old draft issues it');
     $bRow = $row('invoices', $b['id']);
-    assert_eq('sent', $bRow['status'], 'then it issues');
+    assert_eq('sent', $bRow['status'], 'it is no longer a draft');
     assert_eq(32000, $vatPosted((int)$bRow['journal_id'])['cents'], 'ledger VAT for B is R320');
 
     // a new invoice, a converted quote and a generated recurring invoice charge 16%

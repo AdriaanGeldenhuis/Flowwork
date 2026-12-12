@@ -1,8 +1,9 @@
 <?php
 /**
  * Quotes & Invoices end to end, through the libraries the pages and the
- * customer links use: quote → sent → accepted by the customer → invoice
- * (exactly once) → issued → part payment (a replayed payment is ignored) →
+ * customer links use: quote (open as soon as it is made, no draft) → sent →
+ * accepted by the customer → invoice (exactly once, issued as it is made) →
+ * part payment (a replayed payment is ignored) →
  * credit note → paid, with the ledger tied out at the end. Also covers the
  * create-once key, edit conflicts and the edit locks on accepted quotes and
  * paid invoices.
@@ -59,6 +60,9 @@ assert_cents(240.00, $qr['discount'], 'quote discount');
 assert_cents(4125.00, $qr['tax'], 'quote VAT per line (zero-rated line has none)');
 assert_cents(36425.00, $qr['total'], 'quote total');
 assert_eq(32, strlen((string)$qr['public_token']), 'quote has a customer link token');
+assert_eq('sent', $qr['status'], 'a new quote is open straight away (no draft)');
+assert_eq('Open', QiDocument::status('quote', $qr)['label'], 'shown as Open until it is emailed');
+assert_eq(null, QiDocument::status('quote', $qr)['stamp'], 'no Draft stamp');
 assert_eq(2, count(LineHeadings::fetch($DB, 'quote', $q['id'])), 'quote headings stored');
 $ms = $DB->query("SELECT ROUND(amount * 100) c FROM payment_milestones WHERE entity_type = 'quote' AND entity_id = {$q['id']} ORDER BY sort_order")->fetchAll(PDO::FETCH_COLUMN);
 assert_eq([1457000, 2185500], array_map('intval', $ms), 'payment schedule splits the total exactly');
@@ -79,6 +83,7 @@ assert_eq('RFQ 7b', $row('quotes', $q['id'])['reference'], 'edit saved');
 // ------------------------------------------------- sent, then accepted online
 QiActions::markQuoteSent($DB, $C, $U, $q['id'], 'Emailed in test');
 assert_eq('sent', $row('quotes', $q['id'])['status'], 'quote sent');
+assert_eq('Sent', QiDocument::status('quote', $row('quotes', $q['id']))['label'], 'shown as Sent once it was sent');
 $rejects(fn() => QiActions::acceptQuote($DB, $C, null, $q['id'], ['by' => 'customer', 'name' => '']), 'customer must type a name to accept');
 $acc = QiActions::acceptQuote($DB, $C, null, $q['id'], ['by' => 'customer', 'name' => 'Thandi Mokoena', 'ip' => '127.0.0.1']);
 assert_eq('converted', $acc['status'], 'accepting makes the invoice');
@@ -99,23 +104,22 @@ $rejects(fn() => QiActions::declineQuote($DB, $C, $U, $q['id'], ['reason' => 'x'
 
 // the invoice copies the quote exactly
 $ir = $row('invoices', $invId);
-assert_eq('draft', $ir['status'], 'converted invoice starts as a draft');
+assert_eq('sent', $ir['status'], 'converted invoice is issued straight away (no draft)');
 assert_cents($qr['total'], $ir['total'], 'invoice total = quote total');
 assert_cents($qr['total'], $ir['balance_due'], 'nothing paid yet');
 assert_eq(3, (int)$DB->query("SELECT COUNT(*) FROM invoice_lines WHERE invoice_id = $invId")->fetchColumn(), 'lines copied');
 assert_eq(2, count(LineHeadings::fetch($DB, 'invoice', $invId)), 'headings copied');
 $ims = $DB->query("SELECT ROUND(amount * 100) FROM payment_milestones WHERE entity_type = 'invoice' AND entity_id = $invId ORDER BY sort_order")->fetchAll(PDO::FETCH_COLUMN);
 assert_eq([1457000, 2185500], array_map('intval', $ims), 'schedule copied to the invoice');
-assert_eq(0, (int)$DB->query("SELECT COUNT(*) FROM journal_entries")->fetchColumn(), 'a draft is not in the ledger');
 
-// --------------------------------------------------------------- issue + pay
-$iss = QiActions::issueInvoice($DB, $C, $U, $invId);
-assert_true($iss['issued'], 'invoice issued');
-$ir = $row('invoices', $invId);
-assert_eq('sent', $ir['status'], 'issued invoice is open');
-assert_true((int)$ir['journal_id'] > 0, 'issued invoice is posted');
+// --------------------------------------------------------------- in the ledger + pay
+assert_true((int)$ir['journal_id'] > 0, 'converted invoice is posted');
 assert_balanced_journal($DB, (int)$ir['journal_id'], '(invoice)');
 assert_eq(3642500, gl_balance_cents($DB, $arCode), 'AR control = invoice total');
+$iss = QiActions::issueInvoice($DB, $C, $U, $invId);
+assert_true(!$iss['issued'], 'issuing again changes nothing');
+assert_eq((int)$ir['journal_id'], (int)$row('invoices', $invId)['journal_id'], 'still the one ledger entry');
+assert_eq(3642500, gl_balance_cents($DB, $arCode), 'AR control unchanged');
 
 $pay = ['amount' => 14570, 'date' => date('Y-m-d'), 'method' => 'eft', 'reference' => 'DEP', 'idempotency_key' => 'qi-test-pay-0001'];
 $p1 = QiActions::recordPayment($DB, $C, $U, $invId, $pay);

@@ -8,8 +8,8 @@
 
   const ROUTES = {
     overview: { title: 'Overview' },
-    quotes: { type: 'quote', title: 'Quotes', noun: 'quote', chips: [['all', 'All'], ['draft', 'Drafts'], ['open', 'Open'], ['accepted', 'Accepted'], ['declined', 'Declined'], ['expired', 'Expired']] },
-    invoices: { type: 'invoice', title: 'Invoices', noun: 'invoice', chips: [['all', 'All'], ['draft', 'Drafts'], ['due', 'Awaiting payment'], ['overdue', 'Overdue'], ['paid', 'Paid'], ['void', 'Void & written off'], ['archived', 'Archived']] },
+    quotes: { type: 'quote', title: 'Quotes', noun: 'quote', chips: [['all', 'All'], ['open', 'Open'], ['accepted', 'Accepted'], ['declined', 'Declined'], ['expired', 'Expired']] },
+    invoices: { type: 'invoice', title: 'Invoices', noun: 'invoice', chips: [['all', 'All'], ['due', 'Awaiting payment'], ['overdue', 'Overdue'], ['paid', 'Paid'], ['void', 'Void & written off'], ['archived', 'Archived']] },
     credit_notes: { type: 'credit_note', title: 'Credit notes', noun: 'credit note', chips: [['all', 'All'], ['draft', 'Drafts'], ['approved', 'Approved'], ['applied', 'Applied'], ['cancelled', 'Cancelled']] },
     recurring: { type: 'recurring', title: 'Recurring invoices', noun: 'recurring invoice', chips: [['all', 'All'], ['active', 'Active'], ['paused', 'Paused'], ['ended', 'Ended']] },
   };
@@ -84,7 +84,8 @@
     if (k.overdue_count) brief.push(`<b>${k.overdue_count} overdue ${k.overdue_count === 1 ? 'invoice' : 'invoices'}</b> worth ${esc(compact(k.overdue))}`);
     if (k.due_week) brief.push(`${k.due_week} due this week`);
     if (k.expiring) brief.push(`${k.expiring} ${k.expiring === 1 ? 'quote expires' : 'quotes expire'} within 7 days`);
-    if (k.draft_invoices) brief.push(`${k.draft_invoices} draft ${k.draft_invoices === 1 ? 'invoice' : 'invoices'} not sent yet`);
+    // only drafts left from before invoices were issued on save
+    if (k.draft_invoices) brief.push(`${k.draft_invoices} old draft ${k.draft_invoices === 1 ? 'invoice' : 'invoices'} still to issue`);
     const coll = d.series.map((m) => m.collected);
     const inv = d.series.map((m) => m.invoiced);
     el.view.innerHTML = `<div class="fwq-ov">

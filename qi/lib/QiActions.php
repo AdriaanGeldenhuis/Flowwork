@@ -82,7 +82,9 @@ final class QiActions
             }
         }
         self::after($db, $companyId, $userId, 'quote', $quoteId);
-        self::notifyCompany($db, $companyId, $quoteId, 'accepted', $name, $byCustomer);
+        // the invoice is issued as it is made, so a missing detail (a tax invoice check) stops it: say so
+        self::notifyCompany($db, $companyId, $quoteId, 'accepted', $name, $byCustomer,
+                            $out['convert_error'] ? 'the invoice could not be made yet (' . rtrim(str_replace("\n", ' ', (string)$out['convert_error']), '. ') . '). Open the quote and choose "Turn into invoice" once it is fixed' : '');
         return $out;
     }
 
@@ -127,7 +129,7 @@ final class QiActions
         $status = $st->fetchColumn();
         if ($status === false) throw new QiInvalid('Quote not found', '', 404);
         if (in_array($status, ['declined', 'cancelled'], true)) {
-            throw new QiInvalid('A ' . $status . ' quote cannot be invoiced. Edit it to reopen it as a draft first.');
+            throw new QiInvalid('A ' . $status . ' quote cannot be invoiced. Edit it to reopen it first.');
         }
         if ($status !== 'accepted' && $status !== 'converted') {
             $r = self::acceptQuote($db, $companyId, $userId, $quoteId, ['by' => 'user', 'convert' => true]);
@@ -151,7 +153,7 @@ final class QiActions
         try {
             $q = self::lock($db, $companyId, 'quote', $quoteId);
             if (!in_array($q['status'], ['draft', 'sent', 'viewed'], true)) {
-                throw new QiInvalid('Only a draft or open quote can be sent.');
+                throw new QiInvalid('Only an open quote can be sent.');
             }
             if (!empty($q['expiry_date']) && $q['expiry_date'] < date('Y-m-d')) {
                 throw new QiInvalid('This quote expired on ' . date('j M Y', strtotime((string)$q['expiry_date'])) . '. Edit the "valid until" date first.', 'expiry_date');
@@ -384,9 +386,10 @@ final class QiActions
     }
 
     /**
-     * Reopen: a voided invoice becomes a draft again (owing its full total);
-     * an issued one with nothing paid goes back to draft (ledger entry removed);
-     * an uncollectible one is open again.
+     * Reopen: a voided invoice is issued again with the same number (owing its
+     * full total, back in the ledger); an uncollectible one is open again.
+     * There is no "back to draft": an open invoice with nothing paid is
+     * simply edited (the ledger entry is re-posted).
      */
     public static function reopenInvoice(PDO $db, int $companyId, int $userId, int $id): array
     {
@@ -399,18 +402,21 @@ final class QiActions
                 $paidC = self::settledCents($db, $companyId, $id);
                 $new = $paidC > 0 ? 'part-paid' : 'sent';
                 $db->prepare("UPDATE invoices SET status = ?, updated_at = NOW() WHERE id = ? AND company_id = ?")->execute([$new, $id, $companyId]);
-            } elseif (in_array($status, ['sent', 'viewed', 'overdue', 'cancelled'], true)) {
+            } elseif ($status === 'cancelled') {
                 self::assertNothingAllocated($db, $companyId, $inv, 'reopen');
-                // nothing is paid or credited: the whole total is owed again
-                $db->prepare("UPDATE invoices SET status = 'draft', balance_due = total, cancellation_reason = NULL, paid_at = NULL, updated_at = NOW()
+                // nothing is paid or credited: the whole total is owed again, and it goes back into the ledger
+                $db->prepare("UPDATE invoices SET status = 'sent', balance_due = total, cancellation_reason = NULL, paid_at = NULL, updated_at = NOW()
                                WHERE id = ? AND company_id = ?")->execute([$id, $companyId]);
-                (new PostingService($db, $companyId, $userId))->unpostInvoice($id, 'Invoice reopened as a draft');
-                $new = 'draft';
+                try { InvoiceLifecycle::issueInvoice($db, $companyId, $userId, $id, false); }
+                catch (Exception $e) { throw new QiInvalid('The invoice could not go back into the ledger: ' . $e->getMessage()); }
+                $new = 'sent';
+            } elseif (in_array($status, ['sent', 'viewed', 'overdue'], true)) {
+                throw new QiInvalid('This invoice is already open. Edit it to change it, or void it.');
             } else {
                 throw new QiInvalid('A ' . str_replace(['_', '-'], ' ', $status) . ' invoice cannot be reopened.');
             }
             InvoiceDeleteHelper::log($db, $companyId, $userId, 'invoice_reopened', ['invoice_id' => $id, 'prior_status' => $status, 'status' => $new]);
-            QiActivity::log($db, $companyId, 'invoice', $id, 'reverted', $new === 'draft' ? 'Back to draft' : 'Open again', $userId);
+            QiActivity::log($db, $companyId, 'invoice', $id, 'reverted', 'Open again', $userId);
             $db->commit();
         } catch (Throwable $e) {
             self::rollback($db);

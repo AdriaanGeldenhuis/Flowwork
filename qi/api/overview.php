@@ -103,11 +103,11 @@ foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
 
 // Recent documents
 $recent = [];
-$st = $DB->prepare("(SELECT 'invoice' t, i.id, i.invoice_number num, i.status, i.total, i.currency, i.issue_date, i.due_date, NULL expiry_date, i.balance_due, i.deleted_at, i.updated_at, ca.name customer
+$st = $DB->prepare("(SELECT 'invoice' t, i.id, i.invoice_number num, i.status, i.total, i.currency, i.issue_date, i.due_date, NULL expiry_date, i.balance_due, i.deleted_at, i.sent_at, i.updated_at, ca.name customer
                        FROM invoices i LEFT JOIN crm_accounts ca ON ca.id = i.customer_id AND ca.company_id = i.company_id
                       WHERE i.company_id = ? AND i.deleted_at IS NULL ORDER BY i.updated_at DESC LIMIT 6)
                     UNION ALL
-                    (SELECT 'quote' t, q.id, q.quote_number num, q.status, q.total, q.currency, q.issue_date, NULL due_date, q.expiry_date, NULL balance_due, NULL deleted_at, q.updated_at, ca.name customer
+                    (SELECT 'quote' t, q.id, q.quote_number num, q.status, q.total, q.currency, q.issue_date, NULL due_date, q.expiry_date, NULL balance_due, NULL deleted_at, q.sent_at, q.updated_at, ca.name customer
                        FROM quotes q LEFT JOIN crm_accounts ca ON ca.id = q.customer_id AND ca.company_id = q.company_id
                       WHERE q.company_id = ? ORDER BY q.updated_at DESC LIMIT 6)
                     ORDER BY updated_at DESC LIMIT 7");
@@ -115,7 +115,7 @@ $st->execute([$cid, $cid]);
 foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
     $recent[] = ['type' => $r['t'], 'id' => (int)$r['id'], 'number' => $r['num'], 'customer' => (string)$r['customer'], 'total' => (float)$r['total'],
                  'symbol' => Currencies::symbol($r['currency'] ?: 'ZAR'), 'updated_at' => $r['updated_at'],
-                 'status' => QiDocument::status($r['t'], ['status' => $r['status'], 'due_date' => $r['due_date'], 'expiry_date' => $r['expiry_date'], 'balance_due' => $r['balance_due'], 'deleted_at' => $r['deleted_at']])];
+                 'status' => QiDocument::status($r['t'], ['status' => $r['status'], 'due_date' => $r['due_date'], 'expiry_date' => $r['expiry_date'], 'balance_due' => $r['balance_due'], 'deleted_at' => $r['deleted_at'], 'sent_at' => $r['sent_at']])];
 }
 
 // Top debtors

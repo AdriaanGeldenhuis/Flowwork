@@ -14,12 +14,16 @@
  *   - a payment schedule must add up to the total to the cent (the last
  *     percentage row absorbs rounding).
  *
+ * Quotes and invoices have no draft: a new quote is open (the customer link
+ * works) and saving a new invoice issues it — it is checked as a tax invoice
+ * and posted to the ledger in the same transaction, or nothing is saved.
+ *
  * Edits lock the row (FOR UPDATE) and respect the document's state
  * (lockState()):
  *   quote        accepted / converted / cancelled       -> read only
- *   invoice      draft                                  -> everything
- *                issued, nothing paid or credited       -> everything; the
+ *   invoice      issued, nothing paid or credited       -> everything; the
  *                                                         ledger entry is re-posted
+ *                (a draft left from before is issued when it is saved)
  *                paid / part paid / credited / archived -> wording only (reference,
  *                                                         notes, terms, due date)
  *                void / deleted                         -> read only
@@ -620,10 +624,11 @@ final class QiWriter
         ];
         if ($existing === null) {
             [$number] = (new SequenceAllocator($db))->allocate($companyId, 'quote', $d['issue_date'], true);
+            // no draft: a new quote is open straight away (status 'sent', sent_at empty until it is emailed)
             $db->prepare("INSERT INTO quotes (customer_id, contact_id, project_id, issue_date, expiry_date, subtotal, discount, tax, total,
                                               currency, exchange_rate, terms, notes, reference, customer_notes, has_milestones,
                                               company_id, quote_number, public_token, status, created_by, created_at, updated_at)
-                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, NOW(), NOW())")
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'sent', ?, NOW(), NOW())")
                ->execute(array_merge($vals, [$companyId, $number, bin2hex(random_bytes(16)), $userId]));
             $id = (int)$db->lastInsertId();
             QiActivity::log($db, $companyId, 'quote', $id, 'created', $number, $userId);
@@ -631,15 +636,15 @@ final class QiWriter
         } else {
             $id = (int)$existing['id'];
             $number = (string)$existing['quote_number'];
-            // A declined or expired quote that is revised goes back to draft, to be sent again
-            $status = in_array($existing['status'], ['declined', 'expired'], true) ? 'draft' : $existing['status'];
+            // A declined or expired quote that is revised is open again (as is a draft left from before)
+            $status = in_array($existing['status'], ['declined', 'expired', 'draft'], true) ? 'sent' : $existing['status'];
             $db->prepare("UPDATE quotes SET customer_id = ?, contact_id = ?, project_id = ?, issue_date = ?, expiry_date = ?, subtotal = ?, discount = ?,
                                             tax = ?, total = ?, currency = ?, exchange_rate = ?, terms = ?, notes = ?, reference = ?, customer_notes = ?,
                                             has_milestones = ?, status = ?, updated_at = NOW()
                            WHERE id = ? AND company_id = ?")
                ->execute(array_merge($vals, [$status, $id, $companyId]));
             $db->prepare("DELETE FROM quote_lines WHERE quote_id = ?")->execute([$id]);
-            QiActivity::log($db, $companyId, 'quote', $id, 'edited', $status !== $existing['status'] ? 'Back to draft' : null, $userId);
+            QiActivity::log($db, $companyId, 'quote', $id, 'edited', $status !== $existing['status'] && $existing['status'] !== 'draft' ? 'Open again' : null, $userId);
             $created = false;
         }
         $ins = $db->prepare("INSERT INTO quote_lines (quote_id, item_description, quantity, unit, unit_price, discount, tax_rate, tax_code_id,
@@ -666,6 +671,7 @@ final class QiWriter
         ];
         if ($existing === null) {
             [$number] = (new SequenceAllocator($db))->allocate($companyId, 'invoice', $d['issue_date'], true);
+            // inserted as 'draft' only for the moment issueOnSave() needs: it is issued below, in this transaction
             $db->prepare("INSERT INTO invoices (customer_id, contact_id, project_id, issue_date, due_date, subtotal, discount, tax, total, balance_due,
                                                 currency, exchange_rate, terms, notes, reference, customer_notes, has_milestones,
                                                 company_id, invoice_number, public_token, status, created_by, created_at, updated_at)
@@ -699,12 +705,43 @@ final class QiWriter
         self::writeMilestones($db, $companyId, 'invoice', $id, $d['milestones']);
 
         $reposted = false;
-        if (!$created && $lock['repost']) {
+        $issued = false;
+        if ($created || $existing['status'] === 'draft') {
+            // no draft invoices: saving one issues it (a draft from before is issued the first time it is saved)
+            self::issueOnSave($db, $companyId, $userId, $id);
+            QiActivity::log($db, $companyId, 'invoice', $id, 'issued', null, $userId);
+            $issued = true;
+        } elseif ($lock['repost']) {
             self::repostInvoice($db, $companyId, $userId, $id, $d['project_id']);
             $reposted = true;
         }
         if (!$created) QiActivity::log($db, $companyId, 'invoice', $id, $reposted ? 'reposted' : 'edited', null, $userId);
-        return ['id' => $id, 'number' => $number, 'created' => $created, 'reposted' => $reposted];
+        return ['id' => $id, 'number' => $number, 'created' => $created, 'reposted' => $reposted, 'issued' => $issued];
+    }
+
+    /**
+     * Issue an invoice as it is saved: check it as a tax invoice (so the
+     * editor can point at what is missing), then post it through the one
+     * issue path. Throws QiInvalid, and the whole save rolls back.
+     */
+    private static function issueOnSave(PDO $db, int $companyId, int $userId, int $id): void
+    {
+        require_once __DIR__ . '/InvoiceLifecycle.php';
+        require_once __DIR__ . '/../../finances/lib/TaxInvoiceValidator.php';
+        if (self::defaults($db, $companyId)['vat_registered']) {
+            $errors = array_values(array_filter((new TaxInvoiceValidator($db, $companyId))->validate($id), fn($i) => ($i['severity'] ?? '') === 'error'));
+            if ($errors) {
+                throw new QiInvalid('The invoice was not saved, because it would not be a valid tax invoice: '
+                    . implode('; ', array_map(fn($i) => rtrim((string)$i['message'], '.'), $errors)) . '.', '', 422, ['issues' => $errors]);
+            }
+        }
+        try {
+            InvoiceLifecycle::issueInvoice($db, $companyId, $userId, $id);
+        } catch (QiInvalid $e) {
+            throw $e;
+        } catch (Exception $e) {
+            throw new QiInvalid('The invoice was not saved: ' . $e->getMessage());
+        }
     }
 
     /** An issued invoice changed: re-check it as a tax invoice, then replace its ledger entry. */

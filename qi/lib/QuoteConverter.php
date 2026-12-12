@@ -1,7 +1,10 @@
 <?php
 // /qi/lib/QuoteConverter.php
-// Converts an accepted quote into a draft invoice (line items, headings,
+// Converts an accepted quote into an issued invoice (line items, headings,
 // payment schedule, status -> 'converted'), then runs the calendar hook.
+// There are no draft invoices: the invoice is checked as a tax invoice and
+// posted to the ledger in the same transaction, so if it cannot be issued
+// nothing is made and the quote stays accepted.
 // Caller must NOT already be inside a transaction.
 //
 // - Idempotent: a quote is turned into at most one invoice. Converting again
@@ -18,6 +21,7 @@ require_once __DIR__ . '/LineHeadings.php';
 require_once __DIR__ . '/QiMoney.php';
 require_once __DIR__ . '/QiActivity.php';
 require_once __DIR__ . '/Currencies.php';
+require_once __DIR__ . '/InvoiceLifecycle.php';
 require_once __DIR__ . '/../../finances/lib/TaxCodes.php';
 
 class QuoteConverter {
@@ -144,9 +148,13 @@ class QuoteConverter {
                 }
             }
 
+            // issued straight away (draft -> sent, posted): the s20 checks and VAT rate checks run here
+            InvoiceLifecycle::issueInvoice($DB, $companyId, $userId ?: (int)($quote['created_by'] ?? 0), $invoiceId);
+
             $DB->prepare("UPDATE quotes SET status = 'converted', updated_at = NOW() WHERE id = ? AND company_id = ?")->execute([$quoteId, $companyId]);
             QiActivity::log($DB, $companyId, 'quote', $quoteId, 'converted', $invoiceNumber, $userId ?: null);
             QiActivity::log($DB, $companyId, 'invoice', $invoiceId, 'created', 'From quote ' . $quote['quote_number'], $userId ?: null);
+            QiActivity::log($DB, $companyId, 'invoice', $invoiceId, 'issued', null, $userId ?: null);
 
             $DB->commit();
         } catch (Exception $e) {
@@ -161,10 +169,6 @@ class QuoteConverter {
         } catch (Exception $chEx) {
             error_log('Calendar hook for invoice failed: ' . $chEx->getMessage());
         }
-
-        // The converted invoice is created as a DRAFT: it posts to the GL
-        // when it is issued (send / issue), not here — a draft is not a tax
-        // invoice and must not appear in the ledger.
 
         return [
             'invoice_id' => $invoiceId,

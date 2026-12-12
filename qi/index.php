@@ -70,7 +70,6 @@ include __DIR__ . '/partials/head.php';
                 <nav class="fwm-nav" aria-label="Shortcuts">
                     <a class="fwm-nav__item" href="#invoices?status=overdue"><svg class="i"><use href="#i-alert"/></svg><span class="fwm-nav__label">Overdue invoices</span></a>
                     <a class="fwm-nav__item" href="#quotes?status=open"><svg class="i"><use href="#i-clock"/></svg><span class="fwm-nav__label">Open quotes</span></a>
-                    <a class="fwm-nav__item" href="#invoices?status=draft"><svg class="i"><use href="#i-draft"/></svg><span class="fwm-nav__label">Draft invoices</span></a>
                 </nav>
                 <div class="fwm-nav__head"><h3>Make it yours</h3></div>
                 <nav class="fwm-nav" aria-label="Tools">

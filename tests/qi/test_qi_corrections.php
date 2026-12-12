@@ -1,8 +1,9 @@
 <?php
 /**
  * Quotes & Invoices: putting mistakes right without breaking the books.
- * Void → reopen → issue again; unapply payments so an invoice can be voided;
- * partial and full write-off; refunds; deleting drafts vs issued invoices
+ * Invoices are issued when they are saved (no draft). Void → reopen (issued
+ * again); unapply payments so an invoice can be voided; partial and full
+ * write-off; refunds; deleting a draft left from before vs issued invoices
  * (admins only) and restoring them; crediting in full, unapplying and
  * cancelling a credit note; archiving; uncollectible → reopen. After every
  * step the AR control account must equal what customers really owe.
@@ -53,21 +54,24 @@ $owing = function () use ($DB, $C): int {
 
 // --- void, reopen, issue again --------------------------------------------
 $a = $newInvoice(1000);                       // R1 150 incl. VAT
-QiActions::issueInvoice($DB, $C, $U, $a);
+assert_eq('sent', $inv($a)['status'], 'a saved invoice is issued (no draft)');
+assert_true((int)$inv($a)['journal_id'] > 0, 'and posted');
 $tied('after issue');
-$rejects(fn() => QiActions::voidInvoice($DB, $C, $U, $newInvoice(10), 'x'), 'a draft cannot be voided');
+$rejects(fn() => QiActions::voidInvoice($DB, $C, $U, make_invoice($DB, $cust, [[1, 10.00, 15]]), 'x'), 'a draft left from before cannot be voided');
+$rejects(fn() => QiActions::reopenInvoice($DB, $C, $U, $a), 'an open invoice has no "back to draft"');
+assert_eq('sent', $inv($a)['status'], 'still open');
 QiActions::voidInvoice($DB, $C, $U, $a, 'Wrong customer');
 assert_eq('cancelled', $inv($a)['status'], 'voided');
 assert_true(empty($inv($a)['journal_id']), 'void unlinks the ledger entry');
 $tied('after void');
 $rejects(fn() => QiWriter::save($DB, $C, $U, 'invoice', ['id' => $a, 'customer_id' => $cust, 'rows' => [['kind' => 'item', 'description' => 'x', 'qty' => 1, 'price' => 1]]]),
     'a voided invoice cannot be edited');
-QiActions::reopenInvoice($DB, $C, $U, $a);
+$re = QiActions::reopenInvoice($DB, $C, $U, $a);
 $r = $inv($a);
-assert_eq('draft', $r['status'], 'reopened as a draft');
+assert_eq('sent', $re['status'], 'reopened as an open invoice');
+assert_eq('sent', $r['status'], 'not a draft');
 assert_cents(1150, $r['balance_due'], 'reopened invoice owes its full total again');
-QiActions::issueInvoice($DB, $C, $U, $a);
-assert_true((int)$inv($a)['journal_id'] > 0, 'issued again → posted again');
+assert_true((int)$r['journal_id'] > 0, 'reopening issues it again → posted again');
 $tied('after re-issue');
 
 // --- a paid invoice can only be voided once its payments are detached -----
@@ -109,9 +113,9 @@ assert_cents(150, $inv($d)['balance_due'], 'refunded amount is owing again');
 $tied('after a refund');
 
 // --- deleting --------------------------------------------------------------
-$draft = $newInvoice(50);
+$draft = make_invoice($DB, $cust, [[1, 50.00, 15]]);   // a draft left from before
 $del = QiActions::deleteInvoice($DB, $C, $U, $draft, false);
-assert_eq('hard', $del['mode'], 'a draft is simply removed');
+assert_eq('hard', $del['mode'], 'an old draft is simply removed');
 assert_eq(0, (int)$DB->query("SELECT COUNT(*) FROM invoices WHERE id = $draft")->fetchColumn(), 'draft gone');
 $e = $newInvoice(700);                        // R805
 QiActions::issueInvoice($DB, $C, $U, $e);

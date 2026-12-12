@@ -46,7 +46,7 @@ try {
             $st->execute([$id, $C]);
             $q = $st->fetch(PDO::FETCH_ASSOC);
             if (!$q) qi_error('Quote not found', 404);
-            if (!in_array($q['status'], ['draft', 'sent', 'viewed'], true)) qi_error('Only a draft or open quote can be sent.');
+            if (!in_array($q['status'], ['draft', 'sent', 'viewed'], true)) qi_error('Only an open quote can be sent.');
             if (!empty($q['expiry_date']) && $q['expiry_date'] < date('Y-m-d')) qi_error('This quote has expired. Change its "valid until" date first.', 422, ['field' => 'expiry_date']);
             QiMail::ensurePublicLink($DB, $C, 'quote', $id);
             $mail = qi_send('quote', $id, $in);

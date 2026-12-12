@@ -1,10 +1,10 @@
 <?php
 /**
- * The copy a customer is sent never says "Draft". A quote is emailed before
- * it is marked sent, so the PDF attached to that email is drawn as sent: no
- * "Draft" stamp, and it is not stored while the quote is still a draft. The
- * in-app PDF of a draft keeps its stamp, and other stamps (Accepted, Paid)
- * stay on the customer's copy.
+ * The copy a customer is sent never says "Draft". Quotes and invoices have no
+ * draft any more, so a new one never carries the stamp. A draft left from
+ * before still shows it in the app, but the PDF attached to an email is drawn
+ * as sent (no "Draft" stamp) and is not stored while it is still a draft.
+ * Other stamps (Accepted, Paid) stay on the customer's copy.
  */
 require __DIR__ . '/../lib/bootstrap.php';
 require_once FLOWWORK_ROOT . '/qi/lib/QiSchema.php';
@@ -30,11 +30,17 @@ $stored = function (string $table, int $id) use ($DB): array {
     return [$path, is_file($abs) ? md5_file($abs) : null];
 };
 
-// ---------------------------------------------------------------- a draft quote
+// ---------------------------------------------------------------- a new quote has no draft
 $q = QiWriter::save($DB, $C, $U, 'quote', ['customer_id' => $cust, 'issue_date' => date('Y-m-d'),
     'expiry_date' => date('Y-m-d', strtotime('+14 days')), 'rows' => $rows]);
 $qid = (int)$q['id'];
-assert_eq('draft', $DB->query("SELECT status FROM quotes WHERE id = $qid")->fetchColumn(), 'quote starts as a draft');
+assert_eq('sent', $DB->query("SELECT status FROM quotes WHERE id = $qid")->fetchColumn(), 'a new quote is open');
+assert_eq(null, $stampOf('quote', $qid, false), 'a new quote has no Draft stamp, even in the app');
+
+// ---------------------------------------------------------------- a draft quote left from before
+// (the migration moves these to open; until it runs, they still exist)
+$DB->exec("UPDATE quotes SET status = 'draft' WHERE id = $qid");
+\DocumentPdfService::generateAndFile($DB, $C, 'quote', $qid);
 assert_eq('Draft', $stampOf('quote', $qid, false), 'the in-app PDF of a draft quote is stamped Draft');
 assert_eq(null, $stampOf('quote', $qid, true), 'the customer copy of a draft quote has no Draft stamp');
 
@@ -58,10 +64,15 @@ assert_true(!empty($r['rel_path']), 'a sent quote\'s copy is stored as before');
 QiActions::acceptQuote($DB, $C, $U, $qid, ['by' => 'user', 'name' => 'Test']);
 assert_eq('Accepted', $stampOf('quote', $qid, true), 'an accepted quote keeps its Accepted stamp on the customer copy');
 
-// ---------------------------------------------------------------- a draft invoice
+// ---------------------------------------------------------------- a new invoice has no draft
 $inv = QiWriter::save($DB, $C, $U, 'invoice', ['customer_id' => $cust, 'issue_date' => date('Y-m-d'),
     'due_date' => date('Y-m-d', strtotime('+30 days')), 'rows' => $rows]);
-$iid = (int)$inv['id'];
+assert_eq('sent', $DB->query("SELECT status FROM invoices WHERE id = " . (int)$inv['id'])->fetchColumn(), 'a new invoice is issued');
+assert_eq(null, $stampOf('invoice', (int)$inv['id'], false), 'a new invoice has no Draft stamp, even in the app');
+
+// ---------------------------------------------------------------- a draft invoice left from before
+$iid = make_invoice($DB, $cust, [[1, 1000.00, 15, 'Work']]);
+\DocumentPdfService::generateAndFile($DB, $C, 'invoice', $iid);
 assert_eq('Draft', $stampOf('invoice', $iid, false), 'the in-app PDF of a draft invoice is stamped Draft');
 assert_eq(null, $stampOf('invoice', $iid, true), 'the customer copy of a draft invoice has no Draft stamp');
 $before = $stored('invoices', $iid);

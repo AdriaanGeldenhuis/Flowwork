@@ -142,15 +142,16 @@ final class QiView
         };
         $s = (string)$row['status'];
         $edit = $writer && $v['lock']['level'] !== 'full';
+        // quotes and invoices are open from the start (no draft): "Send" until the customer has it (emailed, or opened the link)
+        $emailed = !empty($row['sent_at']) || !empty($row['viewed_at']) || in_array('sent', array_column($v['emails'] ?? [], 'status'), true);
         if ($type === 'quote') {
             $expired = !empty($row['expiry_date']) && $row['expiry_date'] < date('Y-m-d');
-            if ($writer && in_array($s, ['draft', 'sent', 'viewed'], true) && !$expired) $add('send', $s === 'draft' ? 'Send quote' : 'Send again', 'send', 'main', $s === 'draft' ? 'primary' : '');
-            if ($writer && in_array($s, ['draft', 'sent', 'viewed', 'expired', 'accepted'], true)) $add('convert', 'Turn into invoice', 'iq-convert', 'main', in_array($s, ['sent', 'viewed', 'accepted'], true) ? 'primary' : '');
+            if ($writer && in_array($s, ['draft', 'sent', 'viewed'], true) && !$expired) $add('send', $emailed ? 'Send again' : 'Send quote', 'send', 'main', $emailed ? '' : 'primary');
+            if ($writer && in_array($s, ['draft', 'sent', 'viewed', 'expired', 'accepted'], true)) $add('convert', 'Turn into invoice', 'iq-convert', 'main', $s === 'accepted' || ($emailed && in_array($s, ['sent', 'viewed'], true)) ? 'primary' : '');
             if ($edit) $add('edit', $s === 'declined' || $expired ? 'Revise' : 'Edit', 'pen', 'main');
             $add('pdf', 'PDF', 'download', 'main');
             if ($writer && in_array($s, ['draft', 'sent', 'viewed', 'expired', 'declined'], true)) $add('accept', 'Mark as accepted', 'iq-accept');
             if ($writer && in_array($s, ['draft', 'sent', 'viewed', 'expired', 'accepted'], true) && empty($v['related'])) $add('decline', 'Mark as declined', 'iq-decline');
-            if ($writer && $s === 'draft') $add('mark_sent', 'Mark as sent', 'check');
             if ($writer) $add('link', 'Copy customer link', 'link');
             if (!empty($row['expiry_date'])) $add('calendar', 'Show in calendar', 'calendar');
             if ($writer) $add('duplicate', 'Duplicate', 'copy');
@@ -163,9 +164,10 @@ final class QiView
                 $add('pdf', 'PDF', 'download', 'main');
                 return $a;
             }
-            if ($writer && $s === 'draft') $add('send', 'Send invoice', 'send', 'main', 'primary');
-            if ($writer && ($open || $s === 'draft') && (float)$row['balance_due'] > 0.004) $add('payment', 'Record payment', 'iq-pay', 'main', $s === 'draft' ? '' : 'primary');
-            if ($writer && $open) $add('send', 'Send again', 'send', 'main');
+            $unsent = $s === 'draft' || ($open && !$emailed);
+            if ($writer && $unsent) $add('send', 'Send invoice', 'send', 'main', 'primary');
+            if ($writer && ($open || $s === 'draft') && (float)$row['balance_due'] > 0.004) $add('payment', 'Record payment', 'iq-pay', 'main', $unsent ? '' : 'primary');
+            if ($writer && $open && !$unsent) $add('send', 'Send again', 'send', 'main');
             if ($edit) $add('edit', $v['lock']['level'] === 'wording' ? 'Edit wording' : 'Edit', 'pen', 'main');
             $add('pdf', 'PDF', 'download', 'main');
             if ($writer && $open && !empty($row['due_date']) && $row['due_date'] < date('Y-m-d')) $add('remind', 'Send reminder', 'bell', 'main');
@@ -175,9 +177,8 @@ final class QiView
             if ($writer && in_array($s, ['sent', 'viewed', 'overdue'], true) && empty($v['credit_notes'])) $add('credit_full', 'Cancel with a credit note', 'iq-credit');
             if ($admin && in_array($s, ['paid', 'part-paid'], true)) $add('refund', 'Refund', 'iq-refund');
             if ($writer && $open && !empty($v['payments'])) $add('unapply', 'Remove payments', 'undo');
-            if ($writer && in_array($s, ['sent', 'viewed', 'overdue'], true) && empty($v['payments']) && empty($v['credits'])) $add('reopen', 'Back to draft', 'undo');
             if ($writer && $s === 'uncollectible') $add('reopen', 'Reopen', 'undo', 'main');
-            if ($writer && $s === 'cancelled') $add('reopen', 'Reopen as draft', 'undo', 'main');
+            if ($writer && $s === 'cancelled') $add('reopen', 'Reopen', 'undo', 'main');
             if ($admin && $open) $add('write_off', 'Write off', 'minus');
             if ($writer && $open) $add('uncollectible', 'Mark uncollectible', 'ban');
             if ($writer && $open && empty($v['payments']) && empty($v['credits'])) $add('void', 'Void', 'iq-void', 'more', 'danger');

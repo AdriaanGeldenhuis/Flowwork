@@ -176,7 +176,10 @@ final class QiDocument
             'id' => (int)($row['id'] ?? 0), $numberKey => $number, 'issue_date' => $d['issue_date'] ?? date('Y-m-d'),
             'reference' => $d['reference'] ?? '', 'currency' => $d['currency'] ?? Currencies::BASE, 'exchange_rate' => $d['exchange_rate'] ?? 1,
             'terms' => $d['terms'] ?? '', 'customer_notes' => $d['customer_notes'] ?? '',
-            'status' => $d['type'] === 'recurring' ? 'sent' : (string)($row['status'] ?? 'draft'),
+            // quotes and invoices have no draft: an unsaved one previews as the open document it becomes
+            'status' => $type === 'credit_note' ? (string)($row['status'] ?? 'draft')
+                      : (in_array((string)($row['status'] ?? 'draft'), ['', 'draft'], true) || $d['type'] === 'recurring' ? 'sent' : (string)$row['status']),
+            'sent_at' => $row['sent_at'] ?? null,
             'expiry_date' => $d['expiry_date'] ?? null, 'accepted_at' => null,
         ];
         if ($d['type'] === 'recurring') {
@@ -467,7 +470,8 @@ final class QiDocument
             if ($expired) return ['key' => 'expired', 'label' => 'Expired', 'tone' => 'muted', 'stamp' => 'Expired'];
             return match ($s) {
                 'draft' => ['key' => 'draft', 'label' => 'Draft', 'tone' => 'muted', 'stamp' => 'Draft'],
-                'sent' => ['key' => 'sent', 'label' => 'Sent', 'tone' => 'info', 'stamp' => null],
+                // open from the moment it is made; "Sent" once the customer has been emailed it
+                'sent' => ['key' => 'sent', 'label' => empty($doc['sent_at']) ? 'Open' : 'Sent', 'tone' => 'info', 'stamp' => null],
                 'viewed' => ['key' => 'viewed', 'label' => 'Viewed', 'tone' => 'info', 'stamp' => null],
                 'accepted' => ['key' => 'accepted', 'label' => 'Accepted', 'tone' => 'success', 'stamp' => 'Accepted'],
                 'converted' => ['key' => 'converted', 'label' => 'Invoiced', 'tone' => 'success', 'stamp' => 'Accepted'],

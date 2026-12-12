@@ -148,6 +148,7 @@
     const parts = [];
     if (S.lock.level !== 'none' || !P.can_edit) parts.push(lockBanner());
     else if (S.lock.repost) parts.push(`<div class="fwq-banner" data-tone="info">${icon('alert')}<div><b>This invoice was already issued.</b> Saving keeps its number and updates the ledger entry to match.</div></div>`);
+    else if (T === 'invoice' && (!S.id || (S.status && S.status.key === 'draft'))) parts.push(`<div class="fwq-banner" data-tone="info">${icon('alert')}<div><b>Saving issues this invoice.</b> It goes into the ledger straight away. You can still change it until a payment or credit is recorded.</div></div>`);
     parts.push(sec('customer', 'users', T === 'credit_note' ? 'Customer &amp; invoice' : 'Customer', '<div id="custBox"></div>'));
     if (T === 'recurring') parts.push(sec('schedule', 'repeat', 'Schedule', scheduleBody()));
     parts.push(sec('details', 'calendar', 'Details', detailsBody()));
