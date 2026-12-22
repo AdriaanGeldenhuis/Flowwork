@@ -179,7 +179,7 @@ class MailSchema
               `link_id` bigint(20) NOT NULL AUTO_INCREMENT,
               `company_id` int(10) DEFAULT NULL,
               `email_id` bigint(20) NOT NULL,
-              `linked_type` enum('project','board','item','quote','invoice','credit_note','rfq','po','supplier','customer','calendar_event') NOT NULL,
+              `linked_type` enum('project','board','item','quote','invoice','credit_note','rfq','po','supplier','customer','calendar_event','delivery_note') NOT NULL,
               `linked_id` bigint(20) NOT NULL,
               `created_by` int(10) NOT NULL,
               `created_at` datetime DEFAULT current_timestamp(),

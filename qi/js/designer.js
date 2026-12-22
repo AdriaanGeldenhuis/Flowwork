@@ -102,11 +102,12 @@
   ];
   const SWATCHES = ['#7a1f30', '#1e3a5f', '#0b3954', '#2f7457', '#0f766e', '#6d28d9', '#e11d48', '#c2410c', '#9a7136', '#1f2937', '#111111'];
   const LABEL_GROUPS = [
-    ['Titles', ['quote', 'invoice', 'tax_invoice', 'credit_note']],
+    ['Titles', ['quote', 'invoice', 'tax_invoice', 'credit_note', 'delivery_note']],
     ['Header', ['number', 'date', 'valid_until', 'due_date', 'reference', 'bill_to']],
     ['Line table', ['description', 'qty', 'unit', 'price', 'discount', 'vat', 'amount', 'section_total']],
     ['Totals', ['subtotal', 'total', 'paid', 'balance_due']],
     ['Sections', ['notes', 'terms', 'payment', 'schedule', 'payments', 'accept', 'view_online', 'pay_online']],
+    ['Delivery note', ['deliver_to', 'ordered', 'delivered_before', 'delivered_qty', 'outstanding', 'received_by']],
   ];
 
   const SECTIONS = [
@@ -172,7 +173,7 @@
       <div class="fwq-ctl"><div class="label">${esc(g)}</div><div class="fwq-labels">${keys.map((k) => `
         <div class="field"><label class="label" for="lbl_${k}">${esc(S.labels[k])}</label><input class="input" id="lbl_${k}" maxlength="40" value="${esc(get('labels.' + k))}" data-label="${k}" placeholder="${esc(S.labels[k])}"></div>`).join('')}</div></div>`).join('') },
     { key: 'footer', icon: 'iq-stamp', title: 'Footers', zone: ['footer'], body: () => `
-      ${['quote', 'invoice', 'credit_note'].map((t) => `<div class="fwq-ctl"><div class="label">${esc(QI.TYPE_NAMES[t])} footer</div><textarea class="textarea" rows="3" maxlength="1200" data-text="footer.${t}" placeholder="E.g. Thank you for your business · Company registration and director details">${esc(get('footer.' + t))}</textarea></div>`).join('')}` },
+      ${['quote', 'invoice', 'credit_note', 'delivery_note'].map((t) => `<div class="fwq-ctl"><div class="label">${esc(QI.TYPE_NAMES[t])} footer</div><textarea class="textarea" rows="3" maxlength="1200" data-text="footer.${t}" placeholder="E.g. Thank you for your business · Company registration and director details">${esc(get('footer.' + t))}</textarea></div>`).join('')}` },
     { key: 'advanced', icon: 'settings', title: 'Advanced', zone: [], body: () => `
       <div class="fwq-ctl"><div class="label">Custom CSS ${S.isAdmin ? '' : '<small>Admins only</small>'}</div>
         <textarea class="textarea" rows="7" spellcheck="false" style="font-family:ui-monospace,Menlo,monospace;font-size:12px" data-text="custom_css" ${S.isAdmin ? '' : 'disabled'} placeholder=".qd-title { letter-spacing: 0.04em; }">${esc(get('custom_css'))}</textarea>
@@ -510,7 +511,7 @@
         canEdit: d.can_edit, isAdmin: d.is_admin, company: d.company, savedAt: d.saved_at, canUndo: d.can_undo });
       S.saved = JSON.stringify(S.design);
       const typeParam = new URLSearchParams(location.search).get('type');
-      if (['quote', 'invoice', 'credit_note'].includes(typeParam)) { S.type = typeParam; $$('#dsType button').forEach((x) => x.classList.toggle('is-on', x.dataset.type === S.type)); }
+      if (['quote', 'invoice', 'credit_note', 'delivery_note'].includes(typeParam)) { S.type = typeParam; $$('#dsType button').forEach((x) => x.classList.toggle('is-on', x.dataset.type === S.type)); }
       updateLatest();
       if ((S.counts[S.type] || 0) > 0) { S.source = 'latest'; $$('#dsSource button').forEach((x) => x.classList.toggle('is-on', x.dataset.source === 'latest')); }
       renderSections();

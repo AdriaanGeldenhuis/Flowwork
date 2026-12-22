@@ -1,5 +1,5 @@
 // /qi/js/qi-app.js — Quotes & Invoices home: the overview and the lists.
-// Routes (hash): #overview · #quotes · #invoices · #credit_notes · #recurring
+// Routes (hash): #overview · #quotes · #invoices · #delivery_notes · #credit_notes · #recurring
 // with ?status=&q=&sort=&dir=&page=&from=&to=. Data: /qi/api/overview.php and
 // /qi/api/list.php. Documents open in /qi/view.php; recurring templates in the editor.
 (function () {
@@ -10,12 +10,14 @@
     overview: { title: 'Overview' },
     quotes: { type: 'quote', title: 'Quotes', noun: 'quote', chips: [['all', 'All'], ['open', 'Open'], ['accepted', 'Accepted'], ['declined', 'Declined'], ['expired', 'Expired']] },
     invoices: { type: 'invoice', title: 'Invoices', noun: 'invoice', chips: [['all', 'All'], ['due', 'Awaiting payment'], ['overdue', 'Overdue'], ['paid', 'Paid'], ['void', 'Void & written off'], ['archived', 'Archived']] },
+    delivery_notes: { type: 'delivery_note', title: 'Delivery notes', noun: 'delivery note', chips: [['all', 'All'], ['open', 'To deliver'], ['delivered', 'Delivered'], ['cancelled', 'Cancelled']] },
     credit_notes: { type: 'credit_note', title: 'Credit notes', noun: 'credit note', chips: [['all', 'All'], ['draft', 'Drafts'], ['approved', 'Approved'], ['applied', 'Applied'], ['cancelled', 'Cancelled']] },
     recurring: { type: 'recurring', title: 'Recurring invoices', noun: 'recurring invoice', chips: [['all', 'All'], ['active', 'Active'], ['paused', 'Paused'], ['ended', 'Ended']] },
   };
   const SORTS = {
     quote: [['date', 'Date'], ['number', 'Number'], ['customer', 'Customer'], ['due', 'Valid until'], ['amount', 'Amount'], ['status', 'Status']],
     invoice: [['date', 'Date'], ['number', 'Number'], ['customer', 'Customer'], ['due', 'Due date'], ['amount', 'Amount'], ['balance', 'Balance'], ['status', 'Status']],
+    delivery_note: [['date', 'Date'], ['number', 'Number'], ['customer', 'Customer'], ['due', 'Invoice'], ['status', 'Status']],
     credit_note: [['date', 'Date'], ['number', 'Number'], ['customer', 'Customer'], ['amount', 'Amount'], ['status', 'Status']],
     recurring: [['date', 'Next run'], ['number', 'Name'], ['customer', 'Customer'], ['status', 'Status']],
   };
@@ -50,7 +52,8 @@
   function render() {
     $$('#nav [data-route]').forEach((a) => a.classList.toggle('is-active', a.dataset.route === S.route));
     const r = ROUTES[S.route];
-    const newType = r.type && r.type !== 'recurring' ? r.type : (S.route === 'recurring' ? 'recurring' : 'invoice');
+    // a delivery note is made from an invoice, so "New" stays "New invoice" there
+    const newType = r.type && r.type !== 'delivery_note' ? r.type : 'invoice';
     const newHref = editUrl(newType);
     const label = 'New ' + (newType === 'recurring' ? 'recurring invoice' : QI.TYPE_NAMES[newType].toLowerCase());
     ['newBtn', 'fab'].forEach((id) => { const a = $('#' + id); if (a) a.href = newHref; });
@@ -153,7 +156,7 @@
       <div class="fwq-head__actions">
         <button class="btn btn--sm btn--ghost" id="rangeBtn" type="button">${icon('calendar')}${param('from') || param('to') ? esc([fmtDate(param('from')), fmtDate(param('to'))].filter(Boolean).join(' – ')) : 'Any date'}</button>
         <button class="btn btn--sm btn--ghost" id="sortBtn" type="button">${icon('sort')}${esc((SORTS[type].find((s) => s[0] === sort) || SORTS[type][0])[1])}</button>
-        ${BOOT.can_write ? `<a class="btn btn--primary" href="${editUrl(type)}">${icon('plus')}New ${esc(r.noun)}</a>` : ''}</div>`;
+        ${BOOT.can_write && type !== 'delivery_note' ? `<a class="btn btn--primary" href="${editUrl(type)}">${icon('plus')}New ${esc(r.noun)}</a>` : ''}</div>`;
     el.tools.hidden = false;
     el.tools.innerHTML = `<div class="fwq-chips" role="tablist">${r.chips.map(([k, l]) => `<button class="fwq-chip${status === k ? ' is-on' : ''}" type="button" role="tab" aria-selected="${status === k}" data-chip="${k}">${esc(l)} <small data-chip-count="${k}">${S.counts[type + ':' + k] ?? ''}</small></button>`).join('')}</div>`;
     if (!el.view.querySelector('.fwq-table-wrap')) el.view.innerHTML = loadingRows();
@@ -164,9 +167,9 @@
     } catch (e) { if (seq === S.seq) el.view.innerHTML = errorBox(e); return; }
     if (seq !== S.seq) return;
     Object.entries(d.counts).forEach(([k, v]) => { S.counts[type + ':' + k] = v; const c = $(`[data-chip-count="${k}"]`, el.tools); if (c) c.textContent = v; });
-    if (status === 'all') { S.counts[S.route] = d.counts.all; paintCounts(); }
+    if (status === 'all') { S.counts[S.route] = type === 'delivery_note' ? d.counts.open : d.counts.all; paintCounts(); }
     if (!d.rows.length) { el.view.innerHTML = param('q') || status !== 'all' || param('from') || param('to') ? noMatch() : emptyState(S.route); return; }
-    el.view.innerHTML = (type === 'recurring' ? recurringTable(d) : docTable(type, d)) + pager(d);
+    el.view.innerHTML = (type === 'recurring' ? recurringTable(d) : type === 'delivery_note' ? deliveryTable(d) : docTable(type, d)) + pager(d);
   }
 
   function th(label, key, cls = '') {
@@ -200,6 +203,24 @@
       </tr></thead><tbody>${rows}</tbody></table></div><div class="fwq-cards">${cards}</div>`;
   }
 
+  function deliveryTable(d) {
+    const when = (x) => (x.received_on ? fmtDate(x.received_on) : fmtDate(x.date));
+    const rows = d.rows.map((x) => `<tr class="fwq-row" tabindex="0" data-href="${viewUrl('delivery_note', x.id)}">
+      <td><div class="fwq-doc">${typeIcon('delivery_note')}<div class="fwq-doc__text"><a class="fwq-doc__num" href="${viewUrl('delivery_note', x.id)}">${esc(x.number)}</a>${x.reference ? `<span class="fwq-doc__sub">${esc(x.reference)}</span>` : ''}</div></div></td>
+      <td><span class="fwq-cust">${esc(x.customer || '—')}</span></td>
+      <td class="${x.late ? 'fwq-due-late' : ''}">${esc(when(x))}${x.late ? '<small style="display:block;font-weight:500">not delivered yet</small>' : ''}</td>
+      <td>${esc(x.invoice || '—')}</td>
+      <td class="r">${x.lines}</td>
+      <td>${x.received_by ? esc(x.received_by) : x.driver ? `<span class="fwq-muted">Driver: ${esc(x.driver)}</span>` : '<span class="fwq-muted">—</span>'}</td>
+      <td>${pill(x.status)}</td></tr>`).join('');
+    const cards = d.rows.map((x) => `<a class="fwq-card" href="${viewUrl('delivery_note', x.id)}">${typeIcon('delivery_note')}
+      <span class="fwq-card__main"><span class="fwq-card__num">${esc(x.number)}</span><span class="fwq-card__cust" style="display:block">${esc(x.customer || '—')} · ${esc(x.invoice)}</span></span>
+      <span class="fwq-card__side"><span class="fwq-card__amount">${esc(when(x))}</span>${pill(x.status)}</span></a>`).join('');
+    return `<div class="fwq-sum"><span><b>${d.total}</b> ${d.total === 1 ? 'delivery note' : 'delivery notes'}</span></div><div class="fwq-table-wrap"><table class="fwq-table"><thead><tr>
+      ${th('Number', 'number')}${th('Customer', 'customer')}${th('Date', 'date')}${th('Invoice', 'due')}<th class="r">Lines</th><th>Received by</th>${th('Status', 'status')}
+      </tr></thead><tbody>${rows}</tbody></table></div><div class="fwq-cards">${cards}</div>`;
+  }
+
   function recurringTable(d) {
     const rows = d.rows.map((x) => `<tr class="fwq-row" tabindex="0" data-href="${editUrl('recurring', x.id)}">
       <td><div class="fwq-doc">${typeIcon('recurring')}<div class="fwq-doc__text"><a class="fwq-doc__num" href="${editUrl('recurring', x.id)}">${esc(x.number)}</a><span class="fwq-doc__sub">${esc(x.frequency)}${x.auto_send ? ' · sent automatically' : ''}</span></div></div></td>
@@ -227,23 +248,24 @@
   const errorBox = (e) => `<div class="fwq-empty"><div class="fwm-empty__art">${icon('alert')}</div><h3>Could not load this</h3><p>${esc(e.message)}</p><button class="btn" type="button" onclick="location.reload()">Try again</button></div>`;
   function emptyState(route) {
     const r = ROUTES[route] || ROUTES.invoices;
-    const art = { quotes: 'iq-quote', invoices: 'iq-invoice', credit_notes: 'iq-credit', recurring: 'iq-recurring', overview: 'iq-invoice' }[route] || 'iq-invoice';
+    const art = { quotes: 'iq-quote', invoices: 'iq-invoice', credit_notes: 'iq-credit', delivery_notes: 'iq-delivery', recurring: 'iq-recurring', overview: 'iq-invoice' }[route] || 'iq-invoice';
     const msg = {
       quotes: 'Send a beautiful quote your customer can accept online — it turns into an invoice in one click.',
       invoices: 'Create an invoice, send it as a PDF and record payments as they come in.',
+      delivery_notes: 'Open an issued invoice and choose "Delivery note" to send out all of it, or part of it.',
       credit_notes: 'Credit notes correct an invoice after it has been issued. Make one from an invoice, or start fresh.',
       recurring: 'Bill retainers, rentals and subscriptions automatically — weekly, monthly, quarterly or yearly.',
       overview: 'Your recent quotes and invoices will appear here.',
     }[route];
     const t = r.type || 'invoice';
     return `<div class="fwq-empty"><div class="fwm-empty__art">${icon(art)}</div><h3>${route === 'overview' ? 'Nothing yet' : 'No ' + esc(r.title.toLowerCase()) + ' yet'}</h3><p>${esc(msg)}</p>
-      ${BOOT.can_write && route !== 'overview' ? `<a class="btn btn--primary" href="${editUrl(t)}">${icon('plus')}New ${esc(r.noun)}</a>` : ''}</div>`;
+      ${route === 'delivery_notes' ? `<a class="btn btn--primary" href="#invoices">${icon('iq-invoice')}Go to invoices</a>` : BOOT.can_write && route !== 'overview' ? `<a class="btn btn--primary" href="${editUrl(t)}">${icon('plus')}New ${esc(r.noun)}</a>` : ''}</div>`;
   }
   const noMatch = () => `<div class="fwq-empty"><div class="fwm-empty__art">${icon('search')}</div><h3>Nothing matches</h3><p>Try another search, status or date range.</p><button class="btn" type="button" data-act="clear-filters">Clear filters</button></div>`;
 
   function paintCounts() {
     const c = S.counts;
-    const map = { quotes: c.quotes, invoices: c.invoices, credit_notes: c.credit_notes, recurring: c.recurring };
+    const map = { quotes: c.quotes, invoices: c.invoices, credit_notes: c.credit_notes, delivery_notes: c.delivery_notes, recurring: c.recurring };
     Object.entries(map).forEach(([k, v]) => { const n = $(`[data-count="${k}"]`); if (n && v !== undefined) n.textContent = v || ''; });
   }
 

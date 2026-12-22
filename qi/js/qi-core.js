@@ -267,8 +267,8 @@
     return fmtDate(String(s).slice(0, 10));
   }
   const pill = (status) => `<span class="fwq-pill" data-tone="${esc(status.tone || 'muted')}">${esc(status.label || '')}</span>`;
-  const typeIcon = (t) => `<span class="fwq-type" data-t="${esc(t)}">${icon(t === 'quote' ? 'iq-quote' : t === 'invoice' ? 'iq-invoice' : t === 'recurring' ? 'iq-recurring' : 'iq-credit')}</span>`;
-  const TYPE_NAMES = { quote: 'Quote', invoice: 'Invoice', credit_note: 'Credit note', recurring: 'Recurring invoice' };
+  const typeIcon = (t) => `<span class="fwq-type" data-t="${esc(t)}">${icon(t === 'quote' ? 'iq-quote' : t === 'invoice' ? 'iq-invoice' : t === 'recurring' ? 'iq-recurring' : t === 'delivery_note' ? 'iq-delivery' : 'iq-credit')}</span>`;
+  const TYPE_NAMES = { quote: 'Quote', invoice: 'Invoice', credit_note: 'Credit note', recurring: 'Recurring invoice', delivery_note: 'Delivery note' };
   const viewUrl = (type, id) => `/qi/view.php?type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}`;
   const editUrl = (type, id) => `/qi/edit.php?type=${encodeURIComponent(type)}${id ? '&id=' + encodeURIComponent(id) : ''}`;
 

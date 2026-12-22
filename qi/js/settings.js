@@ -33,7 +33,7 @@
         <datalist id="banks">${['ABSA', 'Capitec', 'FNB', 'Nedbank', 'Standard Bank', 'Investec', 'TymeBank', 'Discovery Bank', 'African Bank', 'Bidvest Bank'].map((x) => `<option value="${x}">`).join('')}</datalist>`)}
       ${card('numbering', 'hash', 'Numbering', 'How new documents are numbered. Existing documents keep their numbers.', `
         <div class="fwq-set__nums">
-          ${[['quote', 'Quotes', 'quote_prefix', 'next_quote'], ['invoice', 'Invoices', 'invoice_prefix', 'next_invoice'], ['credit_note', 'Credit notes', 'credit_prefix', 'next_credit']].map(([t, label, pk, nk]) => `
+          ${[['quote', 'Quotes', 'quote_prefix', 'next_quote'], ['invoice', 'Invoices', 'invoice_prefix', 'next_invoice'], ['credit_note', 'Credit notes', 'credit_prefix', 'next_credit'], ['delivery_note', 'Delivery notes', 'delivery_prefix', 'next_delivery']].map(([t, label, pk, nk]) => `
             <div class="fwq-set__num">
               <b>${label}</b>
               ${field('Prefix', inp('numbering', pk, n[pk], 'maxlength="12"'))}
@@ -85,7 +85,7 @@
     const g = (n) => { const el = $(`[name="${n}"]`, c); return el ? (el.type === 'checkbox' ? el.checked : el.value) : ''; };
     const clean = (s) => String(s).replace(/[^A-Za-z0-9/._-]/g, '');
     const year = g('number_year'), sep = g('number_sep'), digits = Number(g('number_digits')) || 4;
-    [['quote', 'quote_prefix', 'next_quote'], ['invoice', 'invoice_prefix', 'next_invoice'], ['credit_note', 'credit_prefix', 'next_credit']].forEach(([t, p, n]) => {
+    [['quote', 'quote_prefix', 'next_quote'], ['invoice', 'invoice_prefix', 'next_invoice'], ['credit_note', 'credit_prefix', 'next_credit'], ['delivery_note', 'delivery_prefix', 'next_delivery']].forEach(([t, p, n]) => {
       const el = $(`[data-sample="${t}"]`, c);
       if (el) el.innerHTML = `Next: <b>${esc(code(clean(g(p)), year, sep, digits, Number(g(n))))}</b>`;
     });

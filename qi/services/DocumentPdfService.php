@@ -34,7 +34,7 @@ class DocumentPdfService
      * and that copy is not stored: the step that marks it sent files the
      * final one.
      *
-     * @param string $type 'invoice' | 'quote' | 'credit_note'
+     * @param string $type 'invoice' | 'quote' | 'credit_note' | 'delivery_note'
      * @return array{bytes:string, filename:string, number:string, customer_id:int, rel_path:?string, abs_path:?string}|null
      */
     public static function render(PDO $db, int $companyId, string $type, int $docId, bool $asSent = false): ?array
@@ -47,6 +47,8 @@ class DocumentPdfService
                     return self::renderQuote($db, $companyId, $docId, $asSent);
                 case 'credit_note':
                     return self::renderCreditNote($db, $companyId, $docId, $asSent);
+                case 'delivery_note':
+                    return self::renderType($db, $companyId, 'delivery_note', $docId, $asSent);
                 default:
                     error_log("DocumentPdfService::render: unknown type '$type'");
                     return null;
@@ -124,6 +126,7 @@ class DocumentPdfService
         switch ($type) {
             case 'quote':       return FlowDriveSync::CAT_QUOTES;
             case 'credit_note': return FlowDriveSync::CAT_CREDIT_NOTES;
+            case 'delivery_note': return FlowDriveSync::CAT_DELIVERY_NOTES;
             default:            return FlowDriveSync::CAT_INVOICES;
         }
     }
@@ -184,7 +187,7 @@ class DocumentPdfService
             // updated_at = updated_at: publishing a PDF is not a business change;
             // preserving the timestamp keeps the daily drive sweep (which selects
             // on updated_at) from re-flagging documents it just published.
-            $table = $type === 'quote' ? 'quotes' : 'invoices';
+            $table = QiDocument::table($type);
             $upd = $db->prepare("UPDATE `$table` SET pdf_path = ?, updated_at = updated_at WHERE id = ? AND company_id = ?");
             $upd->execute([$r['rel_path'], $docId, $companyId]);
         }

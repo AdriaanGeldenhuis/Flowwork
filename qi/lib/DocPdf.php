@@ -77,6 +77,14 @@ final class DocPdf
         $this->head();
         $this->parties();
         $this->lines();
+        if ($this->m['type'] === 'delivery_note') {
+            if ($this->m['notes'] !== '') $this->textBlock($this->L['notes'], $this->m['notes']);
+            $this->receipt();
+            $this->footer();
+            $this->stamp();
+            $this->pageNumbers();
+            return $this->pdf->output();
+        }
         $this->totals();
         $this->cards();
         $this->schedule();
@@ -343,8 +351,9 @@ final class DocPdf
         $billW = $cw * 0.58;
         $cu = $this->m['customer'];
 
-        // Bill to
-        $y = $top + $this->eyebrow($this->x0, $top, $this->L['bill_to']);
+        // Bill to (deliver to, on a delivery note)
+        $delivery = $this->m['type'] === 'delivery_note';
+        $y = $top + $this->eyebrow($this->x0, $top, $this->L[$delivery ? 'deliver_to' : 'bill_to']);
         $ns = $this->fs(12);
         foreach ($this->pdf->wrap($cu['name'], 'hb', $ns, $billW) as $l) {
             $this->pdf->text($this->x0, $this->base($y, 'hb', $ns, $ns * 1.25), $l, ['font' => 'hb', 'size' => $ns, 'color' => $this->c['heading']]);
@@ -352,7 +361,7 @@ final class DocPdf
         }
         $y += 3;
         $ls = $this->fs(8.5);
-        foreach (DocHtml::customerLines($cu, $this->doc['customer']) as $line) {
+        foreach ($delivery ? DocHtml::deliverToLines($this->m) : DocHtml::customerLines($cu, $this->doc['customer']) as $line) {
             $y += $this->para($this->x0, $y, $billW, $line, 'b', $ls, $this->c['text'], 1.5);
         }
         $billBottom = $y;
@@ -378,6 +387,7 @@ final class DocPdf
 
     private function columns(): array
     {
+        if ($this->m['type'] === 'delivery_note') return $this->deliveryColumns();
         $t = $this->d['table'];
         $hasDiscount = false;
         $hasUnit = false;
@@ -403,6 +413,26 @@ final class DocPdf
         if ($show['discount']) $defs[] = ['key' => 'discount', 'w' => 72, 'align' => 'right', 'label' => $this->L['discount']];
         if ($show['vat']) $defs[] = ['key' => 'vat', 'w' => 44, 'align' => 'center', 'label' => $this->L['vat']];
         $defs[] = ['key' => 'amount', 'w' => 80, 'align' => 'right', 'label' => $this->L['amount']];
+        return ['defs' => $this->place($defs), 'unitInQty' => !$show['unit'] && $hasUnit];
+    }
+
+    private function deliveryColumns(): array
+    {
+        $show = DocHtml::deliveryCols($this->m, $this->d);
+        $defs = [];
+        if ($show['num']) $defs[] = ['key' => 'num', 'w' => 22, 'align' => 'left', 'label' => '#'];
+        $defs[] = ['key' => 'desc', 'w' => 0, 'align' => 'left', 'label' => $this->L['description']];
+        if ($show['unit']) $defs[] = ['key' => 'unit', 'w' => 44, 'align' => 'center', 'label' => $this->L['unit']];
+        if ($show['ordered']) $defs[] = ['key' => 'ordered', 'w' => 60, 'align' => 'right', 'label' => $this->L['ordered']];
+        if ($show['before']) $defs[] = ['key' => 'before', 'w' => 60, 'align' => 'right', 'label' => $this->L['delivered_before']];
+        $defs[] = ['key' => 'delivered', 'w' => 68, 'align' => 'right', 'label' => $this->L['delivered_qty']];
+        if ($show['outstanding']) $defs[] = ['key' => 'outstanding', 'w' => 66, 'align' => 'right', 'label' => $this->L['outstanding']];
+        return ['defs' => $this->place($defs), 'unitInQty' => false];
+    }
+
+    /** Give the columns their x positions; the description takes what is left. */
+    private function place(array $defs): array
+    {
         $fixed = array_sum(array_column($defs, 'w'));
         $x = $this->x0;
         foreach ($defs as $i => &$col) {
@@ -413,7 +443,7 @@ final class DocPdf
             $x += $col['w'];
         }
         unset($col);
-        return ['defs' => $defs, 'unitInQty' => !$show['unit'] && $hasUnit];
+        return $defs;
     }
 
     private function tableHead(array $cols): void
@@ -578,6 +608,10 @@ final class DocPdf
                             'discount' => [$r['discount'] > 0.004 ? '−' . $this->money($r['discount'], false) : '—', 'b', $this->c['text']],
                             'vat' => [QiMoney::rate($r['rate']) . '%', 'b', $this->c['text']],
                             'amount' => [$this->money($r['net'], false), 'bb', $this->c['heading']],
+                            'ordered' => [QiMoney::qty($r['ordered']), 'b', $this->c['text']],
+                            'before' => [$r['before'] > 0 ? QiMoney::qty($r['before']) : '—', 'b', $this->c['text']],
+                            'delivered' => [QiMoney::qty($r['qty']), 'bb', $this->c['heading']],
+                            'outstanding' => [$r['outstanding'] > 0 ? QiMoney::qty($r['outstanding']) : '—', 'b', $this->c['text']],
                         };
                         $tx = $col['align'] === 'right' ? $col['x'] + $col['w'] - $col['padR'] : ($col['align'] === 'center' ? $col['x'] + $col['w'] / 2 : $col['x'] + $col['padL']);
                         $this->pdf->text($tx, $base, $this->pdf->fit($val, $font, $size, $col['w'] - $col['padL'] - $col['padR']), ['font' => $font, 'size' => $size, 'color' => $color, 'align' => $col['align']]);
@@ -866,6 +900,43 @@ final class DocPdf
         $this->y += 30 + $this->fs(7.5) * 1.45 + 4;
     }
 
+    /** Delivery note: who received it, or the lines to sign on paper. Kept together on one page. */
+    private function receipt(): void
+    {
+        $d = $this->m['delivery'];
+        $done = $this->m['status']['key'] === 'delivered';
+        $small = $this->fs(7.5);
+        $text = $this->fs(10);
+        $cw = $this->x1 - $this->x0;
+        $remarks = $done && $d['received_notes'] !== '' ? 'Remarks: ' . $d['received_notes'] : '';
+        $rs = $this->fs(8.5);
+        $rowH = 12 + 38 + $small * 1.45;
+        $this->y += 26;
+        $this->room($this->eyebrowH() + $rowH + ($done ? ($remarks !== '' ? 12 + $this->paraHeight($cw, $remarks, 'b', $rs, 1.6) : 0) : $rowH));
+        $this->y += $this->eyebrow($this->x0, $this->y, $this->L['received_by']);
+
+        $row = function (array $cells) use ($cw, $small, $text, $rowH): void {
+            $n = count($cells);
+            $w = ($cw - 30 * ($n - 1)) / $n;
+            $lineY = $this->y + 12 + 34;
+            foreach ($cells as $i => [$label, $value, $png]) {
+                $x = $this->x0 + $i * ($w + 30);
+                $img = $png !== '' ? $this->pdf->loadImage($png, 900) : null;
+                if ($img) {
+                    $r = min($w / $img['w'], 31 / $img['h']);
+                    $this->pdf->image($img['key'], $x, $lineY - 3 - $img['h'] * $r, $img['w'] * $r, $img['h'] * $r);
+                }
+                if ($value !== '') $this->pdf->text($x, $lineY - 6, $this->pdf->fit($value, 'b', $text, $w), ['font' => 'b', 'size' => $text, 'color' => $this->c['heading']]);
+                $this->pdf->line($x, $lineY, $x + $w, $lineY, ['color' => $this->c['heading'], 'width' => 0.75]);
+                $this->pdf->text($x, $this->base($lineY + 4, 'b', $small, $small * 1.45), mb_strtoupper($label), ['font' => 'b', 'size' => $small, 'color' => $this->c['muted'], 'spacing' => $small * 0.06]);
+            }
+            $this->y += $rowH;
+        };
+        $row([['Name', $done ? $d['received_by'] : '', ''], ['Signature', '', $done ? $d['signature'] : ''], [$this->L['date'], $done ? DocHtml::date($d['received_on']) : '', '']]);
+        if (!$done) $row([['Remarks (shortages or damage)', '', '']]);
+        elseif ($remarks !== '') $this->y += 12 + $this->para($this->x0, $this->y + 12, $cw, $remarks, 'b', $rs, $this->c['text'], 1.6);
+    }
+
     private function footer(): void
     {
         $text = $this->doc['footer'];
@@ -888,8 +959,8 @@ final class DocPdf
         $stamp = $this->m['status']['stamp'] ?? null;
         if (!$stamp) return;
         $key = strtolower(str_replace(' ', '-', $stamp));
-        $color = in_array($key, ['paid', 'accepted'], true) ? '#2f7457' : (in_array($key, ['void', 'declined', 'cancelled', 'written-off'], true) ? '#a8281e' : ($key === 'refunded' ? '#9a6512' : '#85766b'));
-        $opacity = in_array($key, ['paid', 'accepted'], true) ? 0.26 : 0.22;
+        $color = in_array($key, ['paid', 'accepted', 'delivered'], true) ? '#2f7457' : (in_array($key, ['void', 'declined', 'cancelled', 'written-off'], true) ? '#a8281e' : ($key === 'refunded' ? '#9a6512' : '#85766b'));
+        $opacity = in_array($key, ['paid', 'accepted', 'delivered'], true) ? 0.26 : 0.22;
         $this->pdf->setPage(0);
         $size = 27.0;
         $text = mb_strtoupper($stamp);

@@ -129,6 +129,7 @@ $counts = [];
 foreach (['quotes' => "SELECT COUNT(*) FROM quotes WHERE company_id = ?",
           'invoices' => "SELECT COUNT(*) FROM invoices WHERE company_id = ? AND deleted_at IS NULL AND archived_at IS NULL",
           'credit_notes' => "SELECT COUNT(*) FROM credit_notes WHERE company_id = ?",
+          'delivery_notes' => "SELECT COUNT(*) FROM delivery_notes WHERE company_id = ? AND status = 'open'",
           'recurring' => "SELECT COUNT(*) FROM recurring_invoices WHERE company_id = ? AND active = 1"] as $k => $sql) {
     $st = $DB->prepare($sql);
     $st->execute([$cid]);

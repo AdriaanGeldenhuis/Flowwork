@@ -54,6 +54,7 @@ final class QiTheme
         'invoice'     => 'Invoice',
         'tax_invoice' => 'Tax Invoice',
         'credit_note' => 'Credit Note',
+        'delivery_note' => 'Delivery Note',
         'number'      => 'No.',
         'date'        => 'Date',
         'valid_until' => 'Valid until',
@@ -81,6 +82,12 @@ final class QiTheme
         'accept'      => 'Accepted by',
         'pay_online'  => 'Pay online',
         'view_online' => 'View & accept online',
+        'deliver_to'  => 'Deliver to',
+        'delivered_qty' => 'Delivered',
+        'ordered'     => 'Ordered',
+        'delivered_before' => 'Earlier',
+        'outstanding' => 'To follow',
+        'received_by' => 'Received in good order',
     ];
 
     /** Presets: a starting point the designer applies on top of the defaults. */
@@ -178,7 +185,7 @@ final class QiTheme
             ],
             'stamp' => ['status' => true],
             'labels' => self::LABELS,
-            'footer' => ['quote' => '', 'invoice' => '', 'credit_note' => '', 'page_numbers' => true],
+            'footer' => ['quote' => '', 'invoice' => '', 'credit_note' => '', 'delivery_note' => '', 'page_numbers' => true],
             'custom_css' => '',
         ];
         return self::applyPreset($d, 'maison');
@@ -384,6 +391,7 @@ final class QiTheme
             'quote' => $text($g(['footer', 'quote'], ''), '', 1200),
             'invoice' => $text($g(['footer', 'invoice'], ''), '', 1200),
             'credit_note' => $text($g(['footer', 'credit_note'], ''), '', 1200),
+            'delivery_note' => $text($g(['footer', 'delivery_note'], ''), '', 1200),
             'page_numbers' => $bool($g(['footer', 'page_numbers'], true), true),
         ];
         $out['custom_css'] = self::sanitizeCss($text($g(['custom_css'], ''), '', 8000));
@@ -405,18 +413,21 @@ final class QiTheme
             $title = $l['quote'];
         } elseif ($type === 'credit_note') {
             $title = $l['credit_note'];
+        } elseif ($type === 'delivery_note') {
+            $title = $l['delivery_note'];
         } else {
             $title = $vatRegistered ? (stripos($l['invoice'], 'tax invoice') !== false ? $l['invoice'] : $l['tax_invoice']) : $l['invoice'];
         }
         $companyShow = $design['company'];
         $customerShow = $design['customer'];
-        if ($vatRegistered && $type !== 'quote') {
+        // the VAT Act's particulars are for tax documents; a delivery note is not one
+        if ($vatRegistered && !in_array($type, ['quote', 'delivery_note'], true)) {
             $companyShow['vat'] = true;
             $companyShow['address'] = true;
             $customerShow['vat'] = true;
             $customerShow['address'] = true;
         }
-        $footerKey = $type === 'credit_note' ? 'credit_note' : ($type === 'quote' ? 'quote' : 'invoice');
+        $footerKey = in_array($type, ['quote', 'credit_note', 'delivery_note'], true) ? $type : 'invoice';
         return [
             'title' => $title,
             'footer' => $design['footer'][$footerKey] ?? '',

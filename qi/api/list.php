@@ -1,9 +1,9 @@
 <?php
-// GET /qi/api/list.php — the Quotes, Invoices, Credit notes and Recurring lists.
-//   type   quote | invoice | credit_note | recurring
+// GET /qi/api/list.php — the Quotes, Invoices, Delivery notes, Credit notes and Recurring lists.
+//   type   quote | invoice | delivery_note | credit_note | recurring
 //   status a chip key (see CHIPS), default 'all'
 //   q      search: number, reference, customer
-//   from / to   issue-date range (Y-m-d); next run for recurring
+//   from / to   issue-date range (Y-m-d); next run for recurring, delivery date for delivery notes
 //   sort   number | customer | date | due | amount | balance | status ; dir asc|desc
 //   page (1-based), per (10..100)
 // Returns rows, the chip counts for the current search, totals and paging.
@@ -12,7 +12,7 @@ require_once __DIR__ . '/../lib/QiDocument.php';
 require_once __DIR__ . '/../lib/Currencies.php';
 
 $in = $_GET;
-$type = in_array($in['type'] ?? '', ['quote', 'invoice', 'credit_note', 'recurring'], true) ? $in['type'] : 'invoice';
+$type = in_array($in['type'] ?? '', ['quote', 'invoice', 'credit_note', 'recurring', 'delivery_note'], true) ? $in['type'] : 'invoice';
 $status = qi_str($in, 'status', 20) ?: 'all';
 $q = qi_str($in, 'q', 100);
 $from = preg_match('/^\d{4}-\d{2}-\d{2}$/', $in['from'] ?? '') ? $in['from'] : null;
@@ -85,6 +85,40 @@ if ($type === 'recurring') {
         ];
     }
     qi_json(['type' => $type, 'rows' => $out, 'counts' => $counts, 'total' => $total, 'page' => $page, 'per' => $per]);
+}
+
+if ($type === 'delivery_note') {
+    $chips = ['all' => '1=1', 'open' => "d.status = 'open'", 'delivered' => "d.status = 'delivered'", 'cancelled' => "d.status = 'cancelled'"];
+    $base = "FROM delivery_notes d LEFT JOIN crm_accounts ca ON ca.id = d.customer_id AND ca.company_id = d.company_id
+             LEFT JOIN invoices i ON i.id = d.invoice_id AND i.company_id = d.company_id WHERE d.company_id = ?";
+    $params = [$cid];
+    if ($q !== '') {
+        $base .= " AND (d.delivery_number LIKE ? OR i.invoice_number LIKE ? OR d.reference LIKE ? OR ca.name LIKE ? OR d.driver LIKE ? OR d.vehicle LIKE ?)";
+        $like = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q) . '%';
+        array_push($params, $like, $like, $like, $like, $like, $like);
+    }
+    if ($from) { $base .= " AND d.delivery_date >= ?"; $params[] = $from; }
+    if ($to) { $base .= " AND d.delivery_date <= ?"; $params[] = $to; }
+    $counts = [];
+    foreach ($chips as $k => $cond) {
+        $st = $DB->prepare("SELECT COUNT(*) $base AND $cond");
+        $st->execute($params);
+        $counts[$k] = (int)$st->fetchColumn();
+    }
+    $status = isset($chips[$status]) ? $status : 'all';
+    $sorts = ['number' => 'd.delivery_number', 'customer' => 'ca.name', 'date' => 'd.delivery_date', 'due' => 'i.invoice_number', 'status' => 'd.status'];
+    $order = ($sorts[$in['sort'] ?? ''] ?? 'd.delivery_date') . ' ' . $dir . ', d.id DESC';
+    $st = $DB->prepare("SELECT d.id, d.delivery_number, d.customer_id, d.reference, d.delivery_date, d.driver, d.status, d.received_by, d.received_on, i.invoice_number, ca.name AS customer_name,
+                               (SELECT COUNT(*) FROM delivery_note_lines l WHERE l.delivery_note_id = d.id) AS line_count
+                        $base AND {$chips[$status]} ORDER BY $order LIMIT $per OFFSET " . (($page - 1) * $per));
+    $st->execute($params);
+    $rows = array_map(fn($d) => [
+        'id' => (int)$d['id'], 'type' => $type, 'number' => $d['delivery_number'], 'customer' => (string)($d['customer_name'] ?? ''), 'customer_id' => (int)$d['customer_id'],
+        'reference' => (string)($d['reference'] ?? ''), 'date' => $d['delivery_date'], 'late' => $d['status'] === 'open' && $d['delivery_date'] < date('Y-m-d'),
+        'invoice' => (string)($d['invoice_number'] ?? ''), 'driver' => (string)($d['driver'] ?? ''), 'lines' => (int)$d['line_count'],
+        'received_by' => (string)($d['received_by'] ?? ''), 'received_on' => $d['received_on'], 'status' => QiDocument::status($type, $d),
+    ], $st->fetchAll(PDO::FETCH_ASSOC));
+    qi_json(['type' => $type, 'rows' => $rows, 'counts' => $counts, 'total' => $counts[$status], 'page' => $page, 'per' => $per]);
 }
 
 $table = QiDocument::table($type);

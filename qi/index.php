@@ -1,7 +1,7 @@
 <?php
 // /qi/index.php — Quotes & Invoices: overview, quotes, invoices, credit notes
 // and recurring invoices. Routes (hash): #overview · #quotes · #invoices ·
-// #credit_notes · #recurring, each with ?status=…&q=…&sort=…&dir=…&page=…
+// #delivery_notes · #credit_notes · #recurring, each with ?status=…&q=…&sort=…&dir=…&page=…
 // Older links (?tab=invoices&status=overdue) are turned into routes by qi-app.js.
 require_once __DIR__ . '/../init.php';
 require_once __DIR__ . '/../auth_gate.php';
@@ -31,7 +31,7 @@ $stmt->execute([$userId]);
 $firstName = (string)($stmt->fetchColumn() ?: '');
 
 // Legacy ?tab= links: only the known tab names survive (the route is built in JS)
-$legacyTab = in_array($_GET['tab'] ?? '', ['overview', 'quotes', 'invoices', 'recurring', 'credit_notes'], true) ? $_GET['tab'] : '';
+$legacyTab = in_array($_GET['tab'] ?? '', ['overview', 'quotes', 'invoices', 'recurring', 'credit_notes', 'delivery_notes'], true) ? $_GET['tab'] : '';
 $legacyStatus = preg_match('/^[a-z_-]{1,20}$/', $_GET['status'] ?? '') ? $_GET['status'] : '';
 
 $boot = [
@@ -63,6 +63,7 @@ include __DIR__ . '/partials/head.php';
                     <a class="fwm-nav__item" href="#overview" data-route="overview"><svg class="i"><use href="#iq-overview"/></svg><span class="fwm-nav__label">Overview</span></a>
                     <a class="fwm-nav__item" href="#quotes" data-route="quotes"><svg class="i"><use href="#iq-quote"/></svg><span class="fwm-nav__label">Quotes</span><span class="fwm-nav__count" data-count="quotes"></span></a>
                     <a class="fwm-nav__item" href="#invoices" data-route="invoices"><svg class="i"><use href="#iq-invoice"/></svg><span class="fwm-nav__label">Invoices</span><span class="fwm-nav__count" data-count="invoices"></span></a>
+                    <a class="fwm-nav__item" href="#delivery_notes" data-route="delivery_notes"><svg class="i"><use href="#iq-delivery"/></svg><span class="fwm-nav__label">Delivery notes</span><span class="fwm-nav__count" data-count="delivery_notes"></span></a>
                     <a class="fwm-nav__item" href="#credit_notes" data-route="credit_notes"><svg class="i"><use href="#iq-credit"/></svg><span class="fwm-nav__label">Credit notes</span><span class="fwm-nav__count" data-count="credit_notes"></span></a>
                     <a class="fwm-nav__item" href="#recurring" data-route="recurring"><svg class="i"><use href="#iq-recurring"/></svg><span class="fwm-nav__label">Recurring</span><span class="fwm-nav__count" data-count="recurring"></span></a>
                 </nav>

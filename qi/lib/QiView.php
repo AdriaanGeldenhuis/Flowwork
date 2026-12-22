@@ -13,6 +13,7 @@ require_once __DIR__ . '/QiActivity.php';
 require_once __DIR__ . '/QiWriter.php';
 require_once __DIR__ . '/QiYoco.php';
 require_once __DIR__ . '/QiRecurring.php';
+require_once __DIR__ . '/QiDelivery.php';
 require_once __DIR__ . '/DocHtml.php';
 require_once __DIR__ . '/QiTheme.php';
 require_once __DIR__ . '/../services/QiMail.php';
@@ -26,6 +27,7 @@ final class QiView
         $writer = $role !== 'viewer';
         $admin = in_array($role, ['admin', 'bookkeeper'], true);
         if ($type === 'recurring') return self::recurring($db, $companyId, $writer, $id);
+        if ($type === 'delivery_note') return self::delivery($db, $companyId, $userId, $writer, $admin, $id);
         $row = QiWriter::lockRow($db, $companyId, $type, $id);
         if (!$row) return null;
         $m = QiDocument::load($db, $companyId, $type, $id);
@@ -109,6 +111,7 @@ final class QiView
             }
             $out['viewed_at'] = $row['viewed_at'] ?? null;
             $out['sent_at'] = $row['sent_at'] ?? null;
+            $out['delivery'] = QiDelivery::forInvoice($db, $companyId, $id);
         }
         if ($type === 'credit_note') {
             if (!empty($m['invoice'])) $out['related'][] = ['type' => 'invoice', 'id' => $m['invoice']['id'], 'number' => $m['invoice']['number'], 'label' => 'Credits invoice'];
@@ -168,6 +171,7 @@ final class QiView
             if ($writer && $unsent) $add('send', 'Send invoice', 'send', 'main', 'primary');
             if ($writer && ($open || $s === 'draft') && (float)$row['balance_due'] > 0.004) $add('payment', 'Record payment', 'iq-pay', 'main', $unsent ? '' : 'primary');
             if ($writer && $open && !$unsent) $add('send', 'Send again', 'send', 'main');
+            if ($writer && QiDelivery::deliverable($row)) $add('delivery', 'Delivery note', 'iq-delivery', 'main');
             if ($edit) $add('edit', $v['lock']['level'] === 'wording' ? 'Edit wording' : 'Edit', 'pen', 'main');
             $add('pdf', 'PDF', 'download', 'main');
             if ($writer && $open && !empty($row['due_date']) && $row['due_date'] < date('Y-m-d')) $add('remind', 'Send reminder', 'bell', 'main');
@@ -202,6 +206,60 @@ final class QiView
             if ($writer && $s === 'draft') $add('delete', 'Delete', 'trash', 'more', 'danger');
         }
         return $a;
+    }
+
+    /** A delivery note: the paper, where it stands, and the invoice it belongs to. No amounts anywhere. */
+    private static function delivery(PDO $db, int $companyId, int $userId, bool $writer, bool $admin, int $id): ?array
+    {
+        $m = QiDocument::load($db, $companyId, 'delivery_note', $id);
+        if (!$m) return null;
+        $row = $m['raw'];
+        unset($row['signature_png']);
+        $st = $db->prepare("SELECT * FROM companies WHERE id = ?");
+        $st->execute([$companyId]);
+        $company = $st->fetch(PDO::FETCH_ASSOC) ?: [];
+        $m['company']['raw'] = $company;
+        $d = $m['delivery'];
+        $items = array_filter($m['rows'], fn($r) => $r['kind'] === 'item');
+        $s = $m['status']['key'];
+        $a = [];
+        $add = function (string $key, string $label, string $icon, string $group = 'more', string $tone = '') use (&$a) {
+            $a[] = ['key' => $key, 'label' => $label, 'icon' => $icon, 'group' => $group, 'tone' => $tone];
+        };
+        if ($writer && $s === 'open') $add('deliver', 'Mark as delivered', 'check', 'main', 'primary');
+        if ($writer && $s !== 'cancelled') $add('send', !empty($row['sent_at']) ? 'Send again' : 'Email to customer', 'send', 'main');
+        $add('pdf', 'PDF', 'download', 'main');
+        if ($writer && $s === 'open' && empty($m['invoice']['void'])) $add('edit', 'Edit', 'pen', 'main');
+        if ($admin && $s === 'delivered') $add('undeliver', 'Not delivered after all', 'undo');
+        if ($writer && $s === 'open') $add('cancel', 'Cancel delivery note', 'iq-void', 'more', 'danger');
+        return [
+            'type' => 'delivery_note',
+            'id' => $id,
+            'number' => $m['number'],
+            'status' => $m['status'],
+            'raw_status' => (string)$row['status'],
+            'html' => DocHtml::render($m, QiTheme::load($db, $companyId, $company), ['editable' => false]),
+            'symbol' => $m['symbol'],
+            'currency' => $m['currency'],
+            'summary' => [
+                'date' => $d['date'], 'lines' => count($items), 'to_follow' => count(array_filter($items, fn($r) => $r['outstanding'] > 0)),
+                'reference' => $m['reference'], 'driver' => $d['driver'], 'vehicle' => $d['vehicle'], 'contact' => $d['contact'], 'phone' => $d['phone'],
+                'received_by' => $d['received_by'], 'received_on' => $d['received_on'], 'received_notes' => $d['received_notes'], 'signed' => $d['signature'] !== '',
+            ],
+            'invoice' => $m['invoice'],
+            'customer' => QiEditor::customerCard($db, $companyId, (int)$row['customer_id']),
+            'project' => null,
+            'links' => ['public' => null, 'pay' => null, 'edit' => null, 'pdf' => '/qi/ajax/download_pdf.php?type=delivery_note&id=' . $id],
+            'related' => $m['invoice'] ? [['type' => 'invoice', 'id' => $m['invoice']['id'], 'number' => $m['invoice']['number'], 'label' => 'For invoice']] : [],
+            'activity' => QiActivity::list($db, $companyId, 'delivery_note', $id),
+            'emails' => QiMail::history($db, $companyId, 'delivery_note', $id),
+            'lock' => ['level' => 'none', 'reason' => '', 'repost' => false],
+            'can_write' => $writer,
+            'is_admin' => $admin,
+            'can_email' => $writer && QiMail::accounts($db, $companyId, $userId) !== [],
+            'actions' => $a,
+            'payments' => [], 'credits' => [], 'credit_notes' => [], 'milestones' => [],
+        ];
     }
 
     /** A recurring template: schedule, what it bills, upcoming dates and what it generated. */

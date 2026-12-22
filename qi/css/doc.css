@@ -100,6 +100,8 @@
 .qd-c-amount { width: 80pt; color: var(--qd-heading); font-weight: 600; }
 .qd-desc { color: var(--qd-heading); font-weight: 500; }
 .qd-desc-sub { margin-top: 2pt; color: var(--qd-muted); font-size: 0.9em; line-height: 1.45; }
+.qd[data-type="delivery_note"] .qd-c-num-r { width: 60pt; }
+.qd[data-type="delivery_note"] .qd-c-amount { width: 68pt; }
 .qd-empty { text-align: center; color: var(--qd-muted); font-style: italic; padding: 18pt !important; }
 
 /* head styles */
@@ -179,6 +181,12 @@
 .qd-sign-line { flex: 1; }
 .qd-sign-line span { display: block; height: 26pt; border-bottom: 0.75pt solid var(--qd-heading); }
 .qd-sign-line small { display: block; margin-top: 4pt; font-size: calc(7.5 * var(--u)); color: var(--qd-muted); letter-spacing: 0.06em; text-transform: uppercase; }
+/* delivery note: who received it (name and date are written on the line) */
+.qd-receipt { margin-top: 26pt; position: relative; z-index: 1; break-inside: avoid; }
+.qd-receipt .qd-sign { margin-top: 12pt; }
+.qd-receipt .qd-sign-line span { display: flex; align-items: flex-end; height: 34pt; padding-bottom: 3pt; font-size: calc(10 * var(--u)); color: var(--qd-heading); }
+.qd-receipt .qd-sign-line img { display: block; max-width: 100%; max-height: 34pt; }
+.qd .qd-receipt-note { margin-top: 12pt; font-size: calc(8.5 * var(--u)); line-height: 1.6; }
 .qd-sign-done { padding: 10pt 13pt; border-radius: var(--qd-radius); background: rgba(47, 116, 87, 0.09); color: #2f7457; font-size: calc(9 * var(--u)); }
 
 .qd-foot { margin-top: 28pt; padding-top: 10pt; border-top: 0.6pt solid var(--qd-rule); text-align: center; font-size: calc(7.6 * var(--u)); color: var(--qd-muted); line-height: 1.55; position: relative; z-index: 1; }
@@ -190,7 +198,7 @@
   padding: 4pt 14pt; border: 2.2pt solid currentColor; border-radius: 8pt; color: #85766b; opacity: 0.22;
 }
 .qd[data-layout="banner"] .qd-stamp, .qd[data-layout="band"] .qd-stamp { top: 232pt; }
-.qd-stamp--paid, .qd-stamp--accepted { color: #2f7457; opacity: 0.26; }
+.qd-stamp--paid, .qd-stamp--accepted, .qd-stamp--delivered { color: #2f7457; opacity: 0.26; }
 .qd-stamp--void, .qd-stamp--declined, .qd-stamp--cancelled, .qd-stamp--written-off { color: #a8281e; }
 .qd-stamp--refunded { color: #9a6512; }
 

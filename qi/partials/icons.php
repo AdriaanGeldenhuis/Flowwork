@@ -20,5 +20,6 @@
   <symbol id="iq-layout" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M3 9h18"/><path d="M9 21V9"/></symbol>
   <symbol id="iq-type" viewBox="0 0 24 24"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></symbol>
   <symbol id="iq-eye-doc" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="iq-delivery" viewBox="0 0 24 24"><path d="M14 17.5V6a1.5 1.5 0 0 0-1.5-1.5h-9A1.5 1.5 0 0 0 2 6v10a1.5 1.5 0 0 0 1.5 1.5H5"/><path d="M9.5 17.5H15"/><path d="M14 8.5h4a1.5 1.5 0 0 1 1.2.6l2.5 3.3a1.5 1.5 0 0 1 .3.9V16a1.5 1.5 0 0 1-1.5 1.5h-1"/><circle cx="7.25" cy="17.75" r="2.25"/><circle cx="17.25" cy="17.75" r="2.25"/></symbol>
   <symbol id="iq-stamp" viewBox="0 0 24 24"><path d="M5 21h14"/><path d="M6 17h12v-2.5a2 2 0 0 0-2-2h-2.2L13 9.6a3 3 0 1 0-2 0l-.8 2.9H8a2 2 0 0 0-2 2Z"/></symbol>
 </svg>

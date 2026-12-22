@@ -49,6 +49,8 @@ class InvoiceDeleteHelper
             'DELETE FROM receipt_match WHERE invoice_id = ?',
             'DELETE FROM receipt_policy_log WHERE invoice_id = ?',
             'DELETE FROM qi_line_headings WHERE parent_type = "invoice" AND parent_id = ?',
+            'DELETE l FROM delivery_note_lines l JOIN delivery_notes n ON n.id = l.delivery_note_id WHERE n.invoice_id = ?',
+            'DELETE FROM delivery_notes WHERE invoice_id = ?',
         ];
         foreach ($children as $sql) {
             try {

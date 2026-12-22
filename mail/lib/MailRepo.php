@@ -525,6 +525,7 @@ class MailRepo
                 'invoice'     => '/qi/invoice_view.php?id=' . $id,
                 'quote'       => '/qi/quote_view.php?id=' . $id,
                 'credit_note' => '/qi/credit_note_view.php?id=' . $id,
+                'delivery_note' => '/qi/view.php?type=delivery_note&id=' . $id,
                 default       => null,
             };
             $out[] = [

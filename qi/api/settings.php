@@ -28,10 +28,10 @@ function qi_settings_payload(): array
     $c = qi_company();
     $s = qi_settings_row();
     $alloc = new SequenceAllocator($DB);
-    $numbering = ['quote_prefix' => $s['quote_prefix'] ?? 'Q', 'invoice_prefix' => $s['invoice_prefix'] ?? 'INV', 'credit_prefix' => $s['credit_prefix'] ?? 'CN',
+    $numbering = ['quote_prefix' => $s['quote_prefix'] ?? 'Q', 'invoice_prefix' => $s['invoice_prefix'] ?? 'INV', 'credit_prefix' => $s['credit_prefix'] ?? 'CN', 'delivery_prefix' => $s['delivery_prefix'] ?? 'DN',
                   'number_year' => (int)($s['number_year'] ?? 1) === 1, 'number_digits' => (int)($s['number_digits'] ?? 4) ?: 4, 'number_sep' => (string)($s['number_sep'] ?? '-')];
     $next = [];
-    foreach (['quote', 'invoice', 'credit_note'] as $t) {
+    foreach (SequenceAllocator::TYPES as $t) {
         $p = $alloc->peekParts($QI_COMPANY_ID, $t);
         $next[$t] = ['code' => $p['code'], 'number' => $p['num']];
     }
@@ -162,11 +162,13 @@ try {
                 'number_digits' => max(1, min(8, (int)($v['number_digits'] ?? 4))),
                 'number_sep' => in_array((string)($v['number_sep'] ?? '-'), ['', '-', '/', '.', '_'], true) ? (string)$v['number_sep'] : '-',
             ];
+            if (isset($v['delivery_prefix'])) $cols['delivery_prefix'] = $prefix('delivery_prefix', 'DN');
             if ($cols['invoice_prefix'] === '' && $cols['quote_prefix'] === '') throw new QiInvalid('Give quotes and invoices different prefixes so their numbers cannot be confused.', 'invoice_prefix');
             if ($cols['invoice_prefix'] !== '' && strcasecmp($cols['invoice_prefix'], $cols['credit_prefix']) === 0) throw new QiInvalid('Invoices and credit notes need different prefixes.', 'credit_prefix');
+            if ($cols['invoice_prefix'] !== '' && strcasecmp($cols['invoice_prefix'], $cols['delivery_prefix'] ?? '') === 0) throw new QiInvalid('Invoices and delivery notes need different prefixes.', 'delivery_prefix');
             qi_settings_upsert($cols);
             $alloc = new SequenceAllocator($DB);
-            foreach (['quote' => 'next_quote', 'invoice' => 'next_invoice', 'credit_note' => 'next_credit'] as $type => $key) {
+            foreach (['quote' => 'next_quote', 'invoice' => 'next_invoice', 'credit_note' => 'next_credit', 'delivery_note' => 'next_delivery'] as $type => $key) {
                 if (!isset($v[$key]) || $v[$key] === '') continue;
                 $n = (int)$v[$key];
                 if ($n < 1 || $n > 99999999) throw new QiInvalid('The next number must be between 1 and 99999999.', $key);

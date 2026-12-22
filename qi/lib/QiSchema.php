@@ -3,22 +3,25 @@
 //
 // Self-provisioning for the Quotes & Invoices additions, the same way Projects
 // and Calendar do it. ensure() makes every environment converge:
-//   - creates qi_designs (the document designer) and qi_activity (the
-//     document timeline),
+//   - creates qi_designs (the document designer), qi_activity (the
+//     document timeline) and delivery_notes / delivery_note_lines,
 //   - adds the new document columns (reference, notes to the customer, public
 //     invoice link, sent / viewed times, recurring link, Yoco checkout),
 //     credit-note line accounts, recurring currency / anchor day / auto-send /
 //     last scheduled attempt, and the numbering + default settings on
 //     qi_settings,
+//   - lets the shared ENUM columns (numbering, email log, email links) hold
+//     'delivery_note',
 //   - gives quotes that never had one a public link token.
-// It never drops or retypes an existing column. Mirrors
-// Migrations/2026-10-18-quotes-invoices-overhaul.sql (which also creates the
-// headings table that LineHeadings provisions). Runs once per SCHEMA_VERSION
+// It never drops a column, and the only retype is adding a value to those
+// ENUMs. Mirrors Migrations/2026-10-18-quotes-invoices-overhaul.sql (which
+// also creates the headings table that LineHeadings provisions) and
+// Migrations/2026-12-22-qi-delivery-notes.sql. Runs once per SCHEMA_VERSION
 // (a marker file under storage/qi/).
 
 final class QiSchema
 {
-    public const SCHEMA_VERSION = '2026-10-18-2';
+    public const SCHEMA_VERSION = '2026-12-22-1';
 
     private static bool $done = false;
 
@@ -40,7 +43,7 @@ final class QiSchema
             clearstatcache();
             if ($marker !== null && is_file($marker)) return;
             $ok = true;
-            foreach (['createTables' => true, 'addColumns' => true, 'addIndexes' => false, 'backfill' => false] as $step => $required) {
+            foreach (['createTables' => true, 'addColumns' => true, 'widenEnums' => true, 'addIndexes' => false, 'backfill' => false] as $step => $required) {
                 try {
                     self::$step($db);
                 } catch (Throwable $e) {
@@ -96,6 +99,54 @@ final class QiSchema
             PRIMARY KEY (`id`),
             KEY `idx_qi_activity_doc` (`company_id`, `doc_type`, `doc_id`, `id`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+
+        // Delivery notes: what left the building against an issued invoice. The
+        // address and the lines are copies, so a note keeps saying what it said
+        // when the invoice or the customer is edited later.
+        $db->exec("CREATE TABLE IF NOT EXISTS `delivery_notes` (
+            `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+            `company_id` int(10) unsigned NOT NULL,
+            `invoice_id` int(10) unsigned NOT NULL,
+            `customer_id` bigint(20) unsigned NOT NULL,
+            `delivery_number` varchar(50) NOT NULL,
+            `status` varchar(16) NOT NULL DEFAULT 'open',
+            `delivery_date` date NOT NULL,
+            `deliver_to` text DEFAULT NULL,
+            `contact_name` varchar(120) DEFAULT NULL,
+            `contact_phone` varchar(64) DEFAULT NULL,
+            `reference` varchar(120) DEFAULT NULL,
+            `driver` varchar(120) DEFAULT NULL,
+            `vehicle` varchar(60) DEFAULT NULL,
+            `notes` text DEFAULT NULL,
+            `received_by` varchar(120) DEFAULT NULL,
+            `received_on` date DEFAULT NULL,
+            `received_notes` varchar(500) DEFAULT NULL,
+            `signature_png` mediumblob DEFAULT NULL,
+            `sent_at` datetime DEFAULT NULL,
+            `pdf_path` varchar(500) DEFAULT NULL,
+            `created_by` int(10) unsigned DEFAULT NULL,
+            `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+            `updated_at` datetime DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+            PRIMARY KEY (`id`),
+            UNIQUE KEY `uq_delivery_number` (`company_id`, `delivery_number`),
+            KEY `idx_delivery_invoice` (`company_id`, `invoice_id`),
+            KEY `idx_delivery_list` (`company_id`, `status`, `delivery_date`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+
+        $db->exec("CREATE TABLE IF NOT EXISTS `delivery_note_lines` (
+            `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+            `delivery_note_id` int(10) unsigned NOT NULL,
+            `invoice_line_id` int(10) unsigned DEFAULT NULL,
+            `heading` varchar(255) DEFAULT NULL,
+            `item_description` text NOT NULL,
+            `unit` varchar(50) DEFAULT NULL,
+            `qty_ordered` decimal(15,3) NOT NULL DEFAULT 0.000,
+            `qty_before` decimal(15,3) NOT NULL DEFAULT 0.000,
+            `quantity` decimal(15,3) NOT NULL DEFAULT 0.000,
+            `sort_order` int(11) NOT NULL DEFAULT 0,
+            PRIMARY KEY (`id`),
+            KEY `idx_delivery_lines` (`delivery_note_id`, `sort_order`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
     }
 
     private static function addColumns(PDO $db): void
@@ -139,6 +190,7 @@ final class QiSchema
                 'number_sep'          => "varchar(3) NOT NULL DEFAULT '-'",
                 'quote_validity_days' => "int(11) NOT NULL DEFAULT 14",
                 'default_notes'       => "text DEFAULT NULL",
+                'delivery_prefix'     => "varchar(20) NOT NULL DEFAULT 'DN'",
             ],
         ];
         foreach ($add as $table => $cols) {
@@ -149,6 +201,24 @@ final class QiSchema
                     $db->exec("ALTER TABLE `$table` ADD COLUMN `$col` $def");
                 }
             }
+        }
+    }
+
+    /**
+     * Numbering, the email log and email links name the document type in an ENUM.
+     * Adds 'delivery_note' to the end of whatever list the column has now, so no
+     * stored value changes. A column that is not an ENUM already takes it.
+     */
+    private static function widenEnums(PDO $db): void
+    {
+        foreach (['qi_sequences' => 'type', 'qi_email_log' => 'entity_type', 'email_links' => 'linked_type'] as $table => $col) {
+            if (!isset(self::columns($db, $table)[$col])) continue;
+            $c = $db->query("SHOW COLUMNS FROM `$table` LIKE '$col'")->fetch(PDO::FETCH_ASSOC);
+            $type = (string)($c['Type'] ?? '');
+            if (stripos($type, 'enum(') !== 0 || str_contains($type, "'delivery_note'")) continue;
+            $null = strtoupper((string)$c['Null']) === 'YES' ? 'NULL' : 'NOT NULL';
+            $default = $c['Default'] !== null ? ' DEFAULT ' . $db->quote((string)$c['Default']) : '';
+            $db->exec("ALTER TABLE `$table` MODIFY `$col` " . substr($type, 0, -1) . ",'delivery_note') $null$default");
         }
     }
 

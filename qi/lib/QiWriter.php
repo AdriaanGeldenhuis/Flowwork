@@ -935,7 +935,7 @@ final class QiWriter
 
     public static function table(string $type): string
     {
-        return ['quote' => 'quotes', 'invoice' => 'invoices', 'credit_note' => 'credit_notes', 'recurring' => 'recurring_invoices'][$type];
+        return ['quote' => 'quotes', 'invoice' => 'invoices', 'credit_note' => 'credit_notes', 'recurring' => 'recurring_invoices', 'delivery_note' => 'delivery_notes'][$type];
     }
 
     public static function lockRow(PDO $db, int $companyId, string $type, int $id): ?array

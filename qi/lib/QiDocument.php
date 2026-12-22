@@ -1,6 +1,7 @@
 <?php
 /**
- * QiDocument — one in-memory model of a quote, invoice or credit note.
+ * QiDocument — one in-memory model of a quote, invoice, credit note or
+ * delivery note.
  *
  * Every renderer (DocHtml for the screen, print page, public link and the
  * designer preview; DocPdf for the emailed / downloaded / Drive PDF) reads this
@@ -19,7 +20,7 @@ require_once __DIR__ . '/Currencies.php';
 
 final class QiDocument
 {
-    public const TYPES = ['quote', 'invoice', 'credit_note'];
+    public const TYPES = ['quote', 'invoice', 'credit_note', 'delivery_note'];
 
     /** Load a document for rendering; null when it does not exist in this company. */
     public static function load(PDO $db, int $companyId, string $type, int $id): ?array
@@ -32,6 +33,7 @@ final class QiDocument
         if (!$doc) return null;
 
         $company = self::company($db, $companyId);
+        if ($type === 'delivery_note') return self::loadDelivery($db, $companyId, $doc, $company);
         $customer = self::customer($db, $companyId, (int)$doc['customer_id'], (int)($doc['contact_id'] ?? 0));
 
         $lineTable = self::lineTable($type);
@@ -91,6 +93,67 @@ final class QiDocument
     }
 
     /**
+     * A delivery note: quantities only, never a price. The lines and the address
+     * are the note's own copies (see QiDelivery), the invoice is only referred to.
+     */
+    private static function loadDelivery(PDO $db, int $companyId, array $doc, array $company): array
+    {
+        $st = $db->prepare("SELECT id, invoice_number, issue_date, status, deleted_at, contact_id FROM invoices WHERE id = ? AND company_id = ?");
+        $st->execute([(int)$doc['invoice_id'], $companyId]);
+        $inv = $st->fetch(PDO::FETCH_ASSOC);
+        $customer = self::customer($db, $companyId, (int)$doc['customer_id'], (int)($inv['contact_id'] ?? 0));
+        $st = $db->prepare("SELECT * FROM delivery_note_lines WHERE delivery_note_id = ? ORDER BY sort_order, id");
+        $st->execute([(int)$doc['id']]);
+        $m = self::base('delivery_note', $doc, $company, $customer);
+        $m['rows'] = self::deliveryRows($st->fetchAll(PDO::FETCH_ASSOC));
+        $m['totals'] = self::totals([], ['total' => null], 'delivery_note');
+        $m['delivery'] = self::deliveryBlock($doc, $m['rows']);
+        $m['invoice'] = $inv ? ['id' => (int)$inv['id'], 'number' => $inv['invoice_number'], 'date' => $inv['issue_date'],
+                                'void' => $inv['status'] === 'cancelled' || !empty($inv['deleted_at'])] : null;
+        $m['status'] = self::status('delivery_note', $doc);
+        return $m;
+    }
+
+    /** Delivery lines as model rows, with a heading row where the section changes. */
+    private static function deliveryRows(array $lines): array
+    {
+        $rows = [];
+        $heading = '';
+        foreach ($lines as $l) {
+            $h = trim((string)($l['heading'] ?? ''));
+            if ($h !== $heading && $h !== '') $rows[] = ['kind' => 'heading', 'title' => $h];
+            $heading = $h;
+            $ordered = (float)$l['qty_ordered'];
+            $before = (float)$l['qty_before'];
+            $qty = (float)$l['quantity'];
+            $rows[] = [
+                'kind' => 'item', 'description' => (string)$l['item_description'], 'unit' => (string)($l['unit'] ?? ''),
+                'ordered' => $ordered, 'before' => $before, 'qty' => $qty, 'outstanding' => max(0.0, round($ordered - $before - $qty, 3)),
+            ];
+        }
+        return $rows;
+    }
+
+    /** Where it goes, who takes it and who signed. 'partial': the note is not the whole order. */
+    private static function deliveryBlock(array $doc, array $rows): array
+    {
+        $partial = false;
+        foreach ($rows as $r) {
+            if ($r['kind'] === 'item' && ($r['before'] > 0 || $r['outstanding'] > 0)) $partial = true;
+        }
+        $t = static fn(string $k): string => trim((string)($doc[$k] ?? ''));
+        return [
+            'date' => $doc['delivery_date'] ?? null,
+            'address' => array_values(array_filter(array_map('trim', preg_split('/\R/u', $t('deliver_to')) ?: []), 'strlen')),
+            'contact' => $t('contact_name'), 'phone' => $t('contact_phone'),
+            'driver' => $t('driver'), 'vehicle' => $t('vehicle'),
+            'received_by' => $t('received_by'), 'received_on' => $doc['received_on'] ?? null, 'received_notes' => $t('received_notes'),
+            'signature' => (string)($doc['signature_png'] ?? ''),
+            'partial' => $partial,
+        ];
+    }
+
+    /**
      * A believable example document for the designer, in this company's name.
      * $company is a companyBlock() (or a raw companies row).
      */
@@ -113,6 +176,7 @@ final class QiDocument
             'phone' => '021 555 0142', 'vat' => '4987654321', 'reg' => '2018/123456/07',
             'address' => ['12 Dock Road', 'V&A Waterfront', 'Cape Town, 8001'],
         ];
+        if ($type === 'delivery_note') return self::sampleDelivery($company, $customer);
         $m = self::base($type, $doc, $company, $customer);
         $rows = [
             ['_kind' => 'heading', 'title' => 'Site preparation'],
@@ -154,6 +218,30 @@ final class QiDocument
         }
         $m['project'] = 'Riverside Lofts — Phase 2';
         $m['status'] = self::status($type, $doc + ['balance_due' => $m['totals']['balance'] ?? null], $m['totals']);
+        $m['sample'] = true;
+        return $m;
+    }
+
+    private static function sampleDelivery(array $company, array $customer): array
+    {
+        $doc = [
+            'id' => 0, 'delivery_number' => 'DN' . date('Y') . '-0023', 'status' => 'open', 'reference' => 'PO 4471-B',
+            'delivery_date' => date('Y-m-d'), 'deliver_to' => "Riverside Lofts, Gate 3\n12 Dock Road\nV&A Waterfront\nCape Town, 8001",
+            'contact_name' => 'Sipho Dlamini', 'contact_phone' => '082 555 0177', 'driver' => 'Johan Botha', 'vehicle' => 'CA 482-119',
+            'notes' => 'Please offload at the service entrance. Call the site contact on arrival.',
+        ];
+        $m = self::base('delivery_note', $doc, $company, $customer);
+        $line = static fn(string $h, string $d, string $u, float $o, float $b, float $q): array =>
+            ['heading' => $h, 'item_description' => $d, 'unit' => $u, 'qty_ordered' => $o, 'qty_before' => $b, 'quantity' => $q];
+        $m['rows'] = self::deliveryRows([
+            $line('Balustrade', "Glass balustrade panel 1.2 m\n12 mm toughened, polished edges", 'ea', 14, 6, 8),
+            $line('Balustrade', 'Stainless steel spigot, square', 'ea', 28, 12, 16),
+            $line('Concrete works', 'Steel mesh reinforcement (Ref 193)', 'm²', 120, 0, 80),
+        ]);
+        $m['totals'] = self::totals([], ['total' => null], 'delivery_note');
+        $m['delivery'] = self::deliveryBlock($doc, $m['rows']);
+        $m['invoice'] = ['id' => 0, 'number' => 'INV' . date('Y') . '-0108', 'date' => date('Y-m-d', strtotime('-4 days')), 'void' => false];
+        $m['status'] = self::status('delivery_note', $doc);
         $m['sample'] = true;
         return $m;
     }
@@ -230,17 +318,17 @@ final class QiDocument
 
     public static function table(string $type): string
     {
-        return ['quote' => 'quotes', 'invoice' => 'invoices', 'credit_note' => 'credit_notes'][$type];
+        return ['quote' => 'quotes', 'invoice' => 'invoices', 'credit_note' => 'credit_notes', 'delivery_note' => 'delivery_notes'][$type];
     }
 
     public static function lineTable(string $type): string
     {
-        return ['quote' => 'quote_lines', 'invoice' => 'invoice_lines', 'credit_note' => 'credit_note_lines'][$type];
+        return ['quote' => 'quote_lines', 'invoice' => 'invoice_lines', 'credit_note' => 'credit_note_lines', 'delivery_note' => 'delivery_note_lines'][$type];
     }
 
     public static function numberOf(string $type, array $row): string
     {
-        return (string)($row[['quote' => 'quote_number', 'invoice' => 'invoice_number', 'credit_note' => 'credit_note_number'][$type]] ?? '');
+        return (string)($row[['quote' => 'quote_number', 'invoice' => 'invoice_number', 'credit_note' => 'credit_note_number', 'delivery_note' => 'delivery_number'][$type]] ?? '');
     }
 
     /** The company's letterhead values (tenant row already fetched). */
@@ -310,7 +398,6 @@ final class QiDocument
             $st->execute([$contactId, $customerId, $companyId]);
             $contact = $st->fetch(PDO::FETCH_ASSOC) ?: null;
         }
-        $cityLine = trim(implode(', ', array_filter([trim((string)($addr['city'] ?? '')), trim((string)($addr['postal_code'] ?? ''))])));
         return [
             'id' => $customerId,
             'name' => (string)($a['name'] ?? '') !== '' ? (string)$a['name'] : 'Customer',
@@ -320,9 +407,16 @@ final class QiDocument
             'phone' => $contact && !empty($contact['phone']) ? (string)$contact['phone'] : (string)($a['phone'] ?? ''),
             'vat' => trim((string)($a['vat_no'] ?? '')),
             'reg' => trim((string)($a['reg_no'] ?? '')),
-            'address' => array_values(array_filter([trim((string)($addr['line1'] ?? '')), trim((string)($addr['line2'] ?? '')), $cityLine, trim((string)($addr['region'] ?? ''))])),
+            'address' => self::addressLines($addr),
             'found' => (bool)$a,
         ];
+    }
+
+    /** A crm_addresses row as printed lines. */
+    public static function addressLines(array $addr): array
+    {
+        $cityLine = trim(implode(', ', array_filter([trim((string)($addr['city'] ?? '')), trim((string)($addr['postal_code'] ?? ''))])));
+        return array_values(array_filter([trim((string)($addr['line1'] ?? '')), trim((string)($addr['line2'] ?? '')), $cityLine, trim((string)($addr['region'] ?? ''))]));
     }
 
     private static function base(string $type, array $doc, array $company, array $customer): array
@@ -332,13 +426,13 @@ final class QiDocument
             'type' => $type,
             'id' => (int)($doc['id'] ?? 0),
             'number' => self::numberOf($type, $doc),
-            'issue_date' => $doc['issue_date'] ?? null,
+            'issue_date' => $doc['issue_date'] ?? $doc['delivery_date'] ?? null,
             'reference' => trim((string)($doc['reference'] ?? '')),
             'currency' => $currency,
             'symbol' => Currencies::symbol($currency),
             'exchange_rate' => (float)($doc['exchange_rate'] ?? 1) ?: 1.0,
             'terms' => trim((string)($doc['terms'] ?? '')),
-            'notes' => trim((string)($doc['customer_notes'] ?? '')),
+            'notes' => trim((string)($doc['customer_notes'] ?? ($type === 'delivery_note' ? $doc['notes'] ?? '' : ''))),
             'company' => $company,
             'customer' => $customer,
             'links' => ['public' => null, 'pay' => null],
@@ -498,6 +592,13 @@ final class QiDocument
                 'uncollectible' => ['key' => 'uncollectible', 'label' => 'Uncollectible', 'tone' => 'danger', 'stamp' => null],
                 'refunded' => ['key' => 'refunded', 'label' => 'Refunded', 'tone' => 'warning', 'stamp' => 'Refunded'],
                 default => ['key' => $s, 'label' => ucfirst($s), 'tone' => 'muted', 'stamp' => null],
+            };
+        }
+        if ($type === 'delivery_note') {
+            return match ($s) {
+                'delivered' => ['key' => 'delivered', 'label' => 'Delivered', 'tone' => 'success', 'stamp' => 'Delivered'],
+                'cancelled' => ['key' => 'cancelled', 'label' => 'Cancelled', 'tone' => 'muted', 'stamp' => 'Cancelled'],
+                default => ['key' => 'open', 'label' => 'To deliver', 'tone' => 'info', 'stamp' => null],
             };
         }
         return match ($s) {

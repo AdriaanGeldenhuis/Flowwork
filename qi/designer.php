@@ -1,6 +1,7 @@
 <?php
-// /qi/designer.php — the document designer: the look of quotes, invoices and
-// credit notes, with a live preview rendered by the same code as the PDF.
+// /qi/designer.php — the document designer: the look of quotes, invoices,
+// credit notes and delivery notes, with a live preview rendered by the same
+// code as the PDF.
 require_once __DIR__ . '/../init.php';
 require_once __DIR__ . '/../auth_gate.php';
 require_once __DIR__ . '/lib/QiSchema.php';
@@ -54,6 +55,7 @@ include __DIR__ . '/partials/head.php';
                     <button type="button" class="is-on" data-type="quote">Quote</button>
                     <button type="button" data-type="invoice">Invoice</button>
                     <button type="button" data-type="credit_note">Credit note</button>
+                    <button type="button" data-type="delivery_note">Delivery note</button>
                 </div>
                 <div class="seg hide-narrow" id="dsSource" aria-label="Content">
                     <button type="button" class="is-on" data-source="sample">Sample</button>

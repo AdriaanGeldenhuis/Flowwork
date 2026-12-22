@@ -26,6 +26,7 @@ class FlowDriveSync
     const CAT_INVOICES     = 'Invoices';
     const CAT_QUOTES       = 'Quotes';
     const CAT_CREDIT_NOTES = 'Credit Notes';
+    const CAT_DELIVERY_NOTES = 'Delivery Notes';
     const CAT_DOCUMENTS    = 'Documents';
     const CAT_RECEIPTS     = 'Receipts';
 

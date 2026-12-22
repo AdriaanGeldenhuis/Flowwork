@@ -24,7 +24,7 @@ if (!$id) {
     echo 'Invalid document ID';
     exit;
 }
-if (!in_array($type, ['invoice', 'quote', 'credit_note'], true)) {
+if (!in_array($type, ['invoice', 'quote', 'credit_note', 'delivery_note'], true)) {
     $type = 'invoice';
 }
 

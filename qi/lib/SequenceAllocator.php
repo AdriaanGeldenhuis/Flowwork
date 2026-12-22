@@ -9,21 +9,21 @@
  *   [$quoteNumber, $seqNum] = $alloc->allocate((int)$company_id, 'quote', $issue_date);
  *
  * The format comes from the company's Quotes & Invoices settings
- * (qi_settings: quote_prefix / invoice_prefix / credit_prefix, number_year,
- * number_digits, number_sep). The defaults reproduce the original numbers:
- * Q2026-0001, INV2026-0001, CN2026-0001. When the year is left out the
+ * (qi_settings: quote_prefix / invoice_prefix / credit_prefix /
+ * delivery_prefix, number_year, number_digits, number_sep). The defaults reproduce the original numbers:
+ * Q2026-0001, INV2026-0001, CN2026-0001, DN2026-0001. When the year is left out the
  * sequence never restarts (stored under year 0).
  *
  * A number that already exists (a prefix was changed back, documents were
  * imported, the counter was set lower) is skipped, so allocation never
- * collides with the unique keys on quotes / invoices / credit_notes.
+ * collides with the unique keys on quotes / invoices / credit_notes / delivery_notes.
  */
 class SequenceAllocator {
-    public const TYPES = ['quote', 'invoice', 'credit_note'];
+    public const TYPES = ['quote', 'invoice', 'credit_note', 'delivery_note'];
 
-    private const DEFAULT_PREFIX = ['quote' => 'Q', 'invoice' => 'INV', 'credit_note' => 'CN'];
-    private const PREFIX_COLUMN = ['quote' => 'quote_prefix', 'invoice' => 'invoice_prefix', 'credit_note' => 'credit_prefix'];
-    private const DOC_TABLE = ['quote' => ['quotes', 'quote_number'], 'invoice' => ['invoices', 'invoice_number'], 'credit_note' => ['credit_notes', 'credit_note_number']];
+    private const DEFAULT_PREFIX = ['quote' => 'Q', 'invoice' => 'INV', 'credit_note' => 'CN', 'delivery_note' => 'DN'];
+    private const PREFIX_COLUMN = ['quote' => 'quote_prefix', 'invoice' => 'invoice_prefix', 'credit_note' => 'credit_prefix', 'delivery_note' => 'delivery_prefix'];
+    private const DOC_TABLE = ['quote' => ['quotes', 'quote_number'], 'invoice' => ['invoices', 'invoice_number'], 'credit_note' => ['credit_notes', 'credit_note_number'], 'delivery_note' => ['delivery_notes', 'delivery_number']];
 
     /** @var PDO */
     private $db;
@@ -34,7 +34,7 @@ class SequenceAllocator {
 
     /**
      * @param int $companyId
-     * @param string $type 'quote' | 'invoice' | 'credit_note'
+     * @param string $type 'quote' | 'invoice' | 'credit_note' | 'delivery_note'
      * @param string|null $issueDate 'YYYY-mm-dd'
      * @param bool $inTransaction When true, caller already holds a transaction — skip begin/commit/rollback
      * @return array [string $code, int $num]

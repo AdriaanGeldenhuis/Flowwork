@@ -1,12 +1,13 @@
 <?php
-// /qi/api/action.php — every action on a quote, invoice, credit note or
-// recurring invoice from the document page. POST JSON {type, id, action, ...}.
+// /qi/api/action.php — every action on a quote, invoice, credit note,
+// delivery note or recurring invoice from the document page. POST JSON {type, id, action, ...}.
 // Viewers are read-only; refunds and write-offs need a finance role
 // (admin / bookkeeper), as do restoring and deleting issued invoices.
 require_once __DIR__ . '/_bootstrap.php';
 require_once __DIR__ . '/../lib/QiActions.php';
 require_once __DIR__ . '/../lib/QiRecurring.php';
 require_once __DIR__ . '/../lib/QiYoco.php';
+require_once __DIR__ . '/../lib/QiDelivery.php';
 require_once __DIR__ . '/../services/QiMail.php';
 
 qi_require_post();
@@ -19,7 +20,7 @@ $id = qi_int($in, 'id');
 $action = qi_str($in, 'action', 30);
 $C = $QI_COMPANY_ID;
 $U = $QI_USER_ID;
-if (!in_array($type, ['quote', 'invoice', 'credit_note', 'recurring'], true) || $id <= 0) qi_error('Unknown document');
+if (!in_array($type, ['quote', 'invoice', 'credit_note', 'recurring', 'delivery_note'], true) || $id <= 0) qi_error('Unknown document');
 
 /** Email a document; on success the document records that it was sent. */
 function qi_send(string $kind, int $id, array $in): array
@@ -139,6 +140,31 @@ try {
             if (!QiYoco::payable($inv)) qi_error('This invoice cannot be paid by card (it must be issued, in rand, and owe at least R2).');
             // the link opens the invoice page, which starts a checkout for the balance at that moment
             $r = ['url' => $publicUrl . '&pay=1'];
+            break;
+
+        // ---------------------------------------------------------- delivery notes
+        case 'invoice:delivery':
+            $r = QiDelivery::save($DB, $C, $U, $id, 0, $in);
+            break;
+        case 'delivery_note:edit':
+            $r = QiDelivery::save($DB, $C, $U, 0, $id, $in);
+            break;
+        case 'delivery_note:deliver':
+            $r = QiDelivery::deliver($DB, $C, $U, $id, $in);
+            break;
+        case 'delivery_note:undeliver':
+            qi_require_admin();
+            $r = QiDelivery::undo($DB, $C, $U, $id);
+            break;
+        case 'delivery_note:cancel':
+            $r = QiDelivery::cancel($DB, $C, $U, $id, qi_str($in, 'reason', 255));
+            break;
+        case 'delivery_note:send':
+            if (QiDelivery::note($DB, $C, $id)['status'] === 'cancelled') qi_error('A cancelled delivery note cannot be sent.');
+            $mail = qi_send('delivery_note', $id, $in);
+            if (!$mail['ok']) qi_error('The email was not sent: ' . $mail['error'], 422, ['mail_failed' => true]);
+            QiDelivery::markSent($DB, $C, $U, $id, 'Emailed to ' . implode(', ', $mail['to']));
+            $r = ['emailed' => $mail['to']];
             break;
 
         // ---------------------------------------------------------- credit notes

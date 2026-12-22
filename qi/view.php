@@ -1,8 +1,8 @@
 <?php
-// /qi/view.php — one page for a quote, invoice, credit note or recurring
-// invoice: the document as the customer sees it, what is owed and paid, the
+// /qi/view.php — one page for a quote, invoice, credit note, delivery note or
+// recurring invoice: the document as the customer sees it, what is owed and paid, the
 // timeline, and every action the document's state allows.
-//   ?type=quote|invoice|credit_note|recurring&id=
+//   ?type=quote|invoice|credit_note|delivery_note|recurring&id=
 require_once __DIR__ . '/../init.php';
 require_once __DIR__ . '/../auth_gate.php';
 require_once __DIR__ . '/lib/QiSchema.php';
@@ -13,11 +13,11 @@ $userId = (int)$_SESSION['user_id'];
 $role = strtolower((string)($_SESSION['role'] ?? 'viewer'));
 try { QiSchema::ensure($DB); } catch (Throwable $e) { error_log('[qi/view] schema: ' . $e->getMessage()); }
 
-$type = in_array($_GET['type'] ?? '', ['quote', 'invoice', 'credit_note', 'recurring'], true) ? $_GET['type'] : 'invoice';
+$type = in_array($_GET['type'] ?? '', ['quote', 'invoice', 'credit_note', 'recurring', 'delivery_note'], true) ? $_GET['type'] : 'invoice';
 $id = max(0, (int)($_GET['id'] ?? 0));
 $payload = $id ? QiView::payload($DB, $companyId, $userId, $role, $type, $id) : null;
 if ($payload === null) {
-    header('Location: /qi/?missing=1#' . ($type === 'credit_note' ? 'credit_notes' : ($type === 'recurring' ? 'recurring' : $type . 's')));
+    header('Location: /qi/?missing=1#' . ($type === 'recurring' ? 'recurring' : $type . 's'));
     exit;
 }
 $payload['today'] = date('Y-m-d');
@@ -28,7 +28,7 @@ $companyRow = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
 $companyName = (string)($companyRow['name'] ?? 'Company');
 $design = QiTheme::load($DB, $companyId, $companyRow);
 
-$nouns = ['quote' => 'Quote', 'invoice' => 'Invoice', 'credit_note' => 'Credit note', 'recurring' => 'Recurring invoice'];
+$nouns = ['quote' => 'Quote', 'invoice' => 'Invoice', 'credit_note' => 'Credit note', 'recurring' => 'Recurring invoice', 'delivery_note' => 'Delivery note'];
 $pageTitle = $nouns[$type] . ' ' . $payload['number'];
 $bodyExtraClass = 'fwq-vw-page';
 $headExtra = DocHtml::headTags($design, (string)(@filemtime(__DIR__ . '/css/doc.css') ?: '1'));

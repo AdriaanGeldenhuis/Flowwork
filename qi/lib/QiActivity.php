@@ -1,7 +1,7 @@
 <?php
 /**
- * QiActivity — the timeline of a quote, invoice, credit note or recurring
- * invoice (created, edited, sent, viewed, accepted, paid, ...), shown on the
+ * QiActivity — the timeline of a quote, invoice, credit note, delivery note or
+ * recurring invoice (created, edited, sent, viewed, accepted, paid, ...), shown on the
  * document page. Writes are best-effort: a timeline entry must never break
  * the business write it describes.
  */
@@ -38,6 +38,9 @@ final class QiActivity
         'resumed'       => 'Resumed',
         'pay_link'      => 'Payment link created',
         'reminder'      => 'Reminder sent',
+        'delivery_note' => 'Delivery note',
+        'delivered'     => 'Delivered',
+        'undelivered'   => 'Not delivered after all',
     ];
 
     public static function log(PDO $db, int $companyId, string $docType, int $docId, string $action, ?string $detail = null, ?int $userId = null, ?string $actor = null): void

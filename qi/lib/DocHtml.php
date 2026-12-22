@@ -53,7 +53,7 @@ final class DocHtml
         $hasUnit = false;
         $rates = [];
         foreach ($m['rows'] as $r) {
-            if ($r['kind'] !== 'item') continue;
+            if ($r['kind'] !== 'item' || $type === 'delivery_note') continue;
             if ($r['discount'] > 0.004) $hasDiscount = true;
             if ($r['unit'] !== '' && strtolower($r['unit']) !== 'ea') $hasUnit = true;
             $rates[QiMoney::rate($r['rate'])] = true;
@@ -102,9 +102,9 @@ final class DocHtml
 
         // ---------------- parties + meta
         $cu = $m['customer'];
-        $bill = '<div class="qd-bill"' . $hit('customer') . '><div class="qd-eyebrow">' . $e($L['bill_to']) . '</div>'
+        $bill = '<div class="qd-bill"' . $hit('customer') . '><div class="qd-eyebrow">' . $e($type === 'delivery_note' ? $L['deliver_to'] : $L['bill_to']) . '</div>'
               . '<div class="qd-bill-name">' . $e($cu['name']) . '</div>';
-        foreach (self::customerLines($cu, $doc['customer']) as $line) $bill .= '<div class="qd-bill-line">' . $e($line) . '</div>';
+        foreach ($type === 'delivery_note' ? self::deliverToLines($m) : self::customerLines($cu, $doc['customer']) as $line) $bill .= '<div class="qd-bill-line">' . $e($line) . '</div>';
         $bill .= '</div>';
 
         $meta = '<dl class="qd-meta"' . $hit('meta') . '>';
@@ -113,6 +113,7 @@ final class DocHtml
         }
         $meta .= '</dl>';
         $o .= '<section class="qd-parties">' . $bill . $meta . '</section>';
+        if ($type === 'delivery_note') return $o . self::deliveryBody($m, $design, $e, $hit) . self::closing($m, $design, $doc, $opt, $e, $hit);
 
         // ---------------- lines
         $o .= '<table class="qd-lines"' . $hit('table') . '><thead><tr>';
@@ -223,12 +224,7 @@ final class DocHtml
             $o .= '</section>';
         }
 
-        if ($doc['footer'] !== '') $o .= '<footer class="qd-foot"' . $hit('footer') . '>' . nl2br($e($doc['footer'])) . '</footer>';
-
-        $stamp = ($opt['stamp'] ?? true) && $design['stamp']['status'] ? ($m['status']['stamp'] ?? null) : null;
-        if ($stamp) $o .= '<div class="qd-stamp qd-stamp--' . $e(strtolower(str_replace(' ', '-', $stamp))) . '" aria-hidden="true">' . $e($stamp) . '</div>';
-        $o .= '</article>';
-        return $o;
+        return $o . self::closing($m, $design, $doc, $opt, $e, $hit);
     }
 
     /** The CSS custom properties block for company custom CSS + fonts, emitted once per page. */
@@ -293,12 +289,102 @@ final class DocHtml
         $rows = [[$L['date'], self::date($m['issue_date'])]];
         if ($m['type'] === 'quote' && !empty($m['expiry_date'])) $rows[] = [$L['valid_until'], self::date($m['expiry_date'])];
         if ($m['type'] === 'invoice' && !empty($m['due_date'])) $rows[] = [$L['due_date'], self::date($m['due_date'])];
-        if ($m['type'] === 'credit_note' && !empty($m['invoice'])) $rows[] = [$L['invoice'], $m['invoice']['number']];
+        if (in_array($m['type'], ['credit_note', 'delivery_note'], true) && !empty($m['invoice'])) $rows[] = [$L['invoice'], $m['invoice']['number']];
         if ($m['type'] === 'invoice' && !empty($m['quote'])) $rows[] = [$L['quote'], $m['quote']['number']];
         if ($m['reference'] !== '') $rows[] = [$L['reference'], $m['reference']];
+        if ($m['type'] === 'delivery_note') {
+            if ($m['delivery']['driver'] !== '') $rows[] = ['Driver', $m['delivery']['driver']];
+            if ($m['delivery']['vehicle'] !== '') $rows[] = ['Vehicle', $m['delivery']['vehicle']];
+        }
         if (!empty($m['project'])) $rows[] = ['Project', $m['project']];
         if ($m['currency'] !== 'ZAR') $rows[] = ['Currency', $m['currency']];
         return $rows;
+    }
+
+    /** The address block of a delivery note: its own copy, never the billing address. */
+    public static function deliverToLines(array $m): array
+    {
+        $d = $m['delivery'];
+        $out = $d['contact'] !== '' ? ['Attn: ' . $d['contact']] : [];
+        foreach ($d['address'] as $l) $out[] = $l;
+        if ($d['phone'] !== '') $out[] = $d['phone'];
+        return $out;
+    }
+
+    /**
+     * The delivery note's columns, shared with DocPdf. "Ordered" and "To follow"
+     * only appear when the note is part of the order, "Earlier" when something
+     * went on an earlier note; a complete delivery just shows what was delivered.
+     * @return array<string, bool>
+     */
+    public static function deliveryCols(array $m, array $design): array
+    {
+        $unit = $before = false;
+        foreach ($m['rows'] as $r) {
+            if ($r['kind'] !== 'item') continue;
+            if (trim($r['unit']) !== '' && strtolower($r['unit']) !== 'ea') $unit = true;
+            if ($r['before'] > 0) $before = true;
+        }
+        $partial = $m['delivery']['partial'];
+        return ['num' => $design['table']['cols']['num'], 'unit' => $unit, 'ordered' => $partial, 'before' => $before, 'delivered' => true, 'outstanding' => $partial];
+    }
+
+    private static function deliveryBody(array $m, array $design, callable $e, callable $hit): string
+    {
+        $L = $design['labels'];
+        $cols = self::deliveryCols($m, $design);
+        $o = '<table class="qd-lines"' . $hit('table') . '><thead><tr>'
+            . ($cols['num'] ? '<th class="qd-c-num">#</th>' : '') . '<th class="qd-c-desc">' . $e($L['description']) . '</th>'
+            . ($cols['unit'] ? '<th class="qd-c-unit">' . $e($L['unit']) . '</th>' : '')
+            . ($cols['ordered'] ? '<th class="qd-c-num-r">' . $e($L['ordered']) . '</th>' : '')
+            . ($cols['before'] ? '<th class="qd-c-num-r">' . $e($L['delivered_before']) . '</th>' : '')
+            . '<th class="qd-c-num-r qd-c-amount">' . $e($L['delivered_qty']) . '</th>'
+            . ($cols['outstanding'] ? '<th class="qd-c-num-r">' . $e($L['outstanding']) . '</th>' : '') . '</tr></thead><tbody>';
+        $span = 1 + count(array_filter($cols));
+        $n = 0;
+        $stripe = 0;
+        foreach ($m['rows'] as $r) {
+            if ($r['kind'] === 'heading') {
+                $stripe = 0;
+                $o .= '<tr class="qd-row-heading"><td colspan="' . $span . '"><span>' . $e($r['title']) . '</span></td></tr>';
+                continue;
+            }
+            $n++;
+            $parts = explode("\n", str_replace("\r", '', $r['description']), 2);
+            $o .= '<tr class="qd-row' . (++$stripe % 2 === 0 ? ' is-even' : '') . '">'
+                . ($cols['num'] ? '<td class="qd-c-num">' . $n . '</td>' : '')
+                . '<td class="qd-c-desc"><div class="qd-desc">' . $e($parts[0]) . '</div>'
+                . (isset($parts[1]) && trim($parts[1]) !== '' ? '<div class="qd-desc-sub">' . nl2br($e(trim($parts[1]))) . '</div>' : '') . '</td>'
+                . ($cols['unit'] ? '<td class="qd-c-unit">' . $e(trim($r['unit']) !== '' ? $r['unit'] : '—') . '</td>' : '')
+                . ($cols['ordered'] ? '<td class="qd-c-num-r">' . $e(QiMoney::qty($r['ordered'])) . '</td>' : '')
+                . ($cols['before'] ? '<td class="qd-c-num-r">' . $e($r['before'] > 0 ? QiMoney::qty($r['before']) : '—') . '</td>' : '')
+                . '<td class="qd-c-num-r qd-c-amount">' . $e(QiMoney::qty($r['qty'])) . '</td>'
+                . ($cols['outstanding'] ? '<td class="qd-c-num-r">' . $e($r['outstanding'] > 0 ? QiMoney::qty($r['outstanding']) : '—') . '</td>' : '') . '</tr>';
+        }
+        $o .= '</tbody></table>';
+        if ($m['notes'] !== '') {
+            $o .= '<section class="qd-block"' . $hit('notes') . '><div class="qd-eyebrow">' . $e($L['notes']) . '</div><p>' . nl2br($e($m['notes'])) . '</p></section>';
+        }
+
+        // Who received it: filled in once it is delivered, lines to sign on paper before that
+        $d = $m['delivery'];
+        $done = $m['status']['key'] === 'delivered';
+        $line = fn(string $label, string $inner): string => '<div class="qd-sign-line"><span>' . $inner . '</span><small>' . $e($label) . '</small></div>';
+        $sig = $done && $d['signature'] !== '' ? '<img src="data:image/png;base64,' . base64_encode($d['signature']) . '" alt="Signature of ' . $e($d['received_by']) . '">' : '';
+        $o .= '<section class="qd-receipt"' . $hit('signature') . '><div class="qd-eyebrow">' . $e($L['received_by']) . '</div><div class="qd-sign">'
+            . $line('Name', $done ? $e($d['received_by']) : '') . $line('Signature', $sig) . $line($L['date'], $done ? $e(self::date($d['received_on'])) : '') . '</div>';
+        if ($done && $d['received_notes'] !== '') $o .= '<p class="qd-receipt-note"><strong>Remarks:</strong> ' . $e($d['received_notes']) . '</p>';
+        if (!$done) $o .= '<div class="qd-sign">' . $line('Remarks (shortages or damage)', '') . '</div>';
+        return $o . '</section>';
+    }
+
+    /** Footer, status stamp and the closing tag: the same on every document. */
+    private static function closing(array $m, array $design, array $doc, array $opt, callable $e, callable $hit): string
+    {
+        $o = $doc['footer'] !== '' ? '<footer class="qd-foot"' . $hit('footer') . '>' . nl2br($e($doc['footer'])) . '</footer>' : '';
+        $stamp = ($opt['stamp'] ?? true) && $design['stamp']['status'] ? ($m['status']['stamp'] ?? null) : null;
+        if ($stamp) $o .= '<div class="qd-stamp qd-stamp--' . $e(strtolower(str_replace(' ', '-', $stamp))) . '" aria-hidden="true">' . $e($stamp) . '</div>';
+        return $o . '</article>';
     }
 
     /** Totals rows in order: label, value, css class. */

@@ -8,12 +8,14 @@
 
   let V = BOOT;
   const T = V.type;
-  const NOUN = { quote: 'quote', invoice: 'invoice', credit_note: 'credit note', recurring: 'recurring invoice' }[T];
+  const NOUN = { quote: 'quote', invoice: 'invoice', credit_note: 'credit note', recurring: 'recurring invoice', delivery_note: 'delivery note' }[T];
   const el = { head: $('#vwHead'), banner: $('#vwBanner'), paper: $('#vwPaper'), wrap: $('#vwPaperWrap'), stage: $('#vwStage'), rail: $('#vwRail'), mobile: $('#vwMobile') };
   let zoom = 0;
   const m$ = (v) => money(v, V.symbol || 'R');
   const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12));
-  const listRoute = '/qi/#' + (T === 'credit_note' ? 'credit_notes' : T === 'recurring' ? 'recurring' : T + 's');
+  // "Back" from a delivery note is its invoice: that is where it was made
+  const listRoute = T === 'delivery_note' && V.invoice ? viewUrl('invoice', V.invoice.id) : '/qi/#' + (T === 'recurring' ? 'recurring' : T + 's');
+  const lineCount = (n) => n + ' line' + (n === 1 ? '' : 's');
 
   // ------------------------------------------------------------ render
   function render() {
@@ -28,11 +30,11 @@
   function renderHead() {
     const main = V.actions.filter((a) => a.group === 'main');
     const more = V.actions.filter((a) => a.group !== 'main');
-    const visible = narrow() ? main.slice(0, 2) : main.slice(0, 4);
+    const visible = main.slice(0, narrow() ? 2 : el.head.clientWidth >= 900 ? 5 : 4);
     const overflow = main.slice(visible.length).concat(more);
     const cust = V.customer ? V.customer.name : '';
     el.head.innerHTML = `
-      <a class="icon-btn" href="${esc(listRoute)}" aria-label="Back to the list" data-tip="Back">${icon('arrow-left')}</a>
+      <a class="icon-btn" href="${esc(listRoute)}" aria-label="${T === 'delivery_note' ? 'Back to the invoice' : 'Back to the list'}" data-tip="Back">${icon('arrow-left')}</a>
       <div class="fwq-head__title">
         <div class="fwq-eyebrow">${esc(TYPE_NAMES[T])}${cust ? ' · ' + esc(cust) : ''}</div>
         <h1>${esc(V.number)} ${pill(V.status)}</h1>
@@ -48,7 +50,7 @@
         { align: 'end', width: 240, onClick: (b) => { setTimeout(() => run(b.dataset.v), 0); } });
     });
   }
-  const btn = (a) => `<button class="btn${a.tone === 'primary' ? ' btn--primary' : ''}${a.tone === 'danger' ? ' btn--danger' : ''}" type="button" data-act="${esc(a.key)}">${icon(a.icon)}<span>${esc(a.label)}</span></button>`;
+  const btn = (a) => `<button class="btn${a.tone === 'primary' ? ' btn--primary' : ''}${a.tone === 'danger' ? ' btn--danger' : ''}" type="button" data-act="${esc(a.key)}" aria-label="${esc(a.label)}">${icon(a.icon)}<span>${esc(a.label)}</span></button>`;
 
   function renderBanner() {
     const s = V.summary || {};
@@ -70,6 +72,12 @@
       }
       if (V.lock.level === 'wording' && V.status.key !== 'paid') items.push(['muted', 'lock', esc(V.lock.reason)]);
       if (V.raw_status === 'cancelled') items.push(['muted', 'iq-void', 'Voided — this invoice is no longer owed and is out of the ledger.']);
+    }
+    if (T === 'delivery_note') {
+      if (V.invoice && V.invoice.void) items.push(['danger', 'alert', `Invoice ${esc(V.invoice.number)} was voided or deleted.${V.status.key === 'open' ? ' Cancel this delivery note if the goods are not going out.' : ''}`]);
+      if (V.status.key === 'delivered') items.push(['success', 'check', `Received by <b>${esc(s.received_by)}</b> on ${esc(fmtDate(s.received_on))}${s.signed ? ', signed' : ''}.`]);
+      else if (V.status.key === 'open' && s.date < V.today) items.push(['warning', 'clock', `This was due to go out on ${esc(fmtDate(s.date))}.${V.can_write ? ' <button class="fwq-link" type="button" data-act="deliver">Mark as delivered</button>' : ''}`]);
+      if (V.status.key !== 'cancelled' && s.to_follow > 0) items.push(['info', 'iq-delivery', `Part delivery: ${s.to_follow} of its lines ${s.to_follow === 1 ? 'has' : 'have'} more to follow.`]);
     }
     if ((T === 'quote' || T === 'invoice') && V.viewed_at) items.push(['info', 'eye', `Viewed by the customer ${esc(relTime(V.viewed_at))}.`]);
     if (T === 'recurring' && V.status.key !== 'active') items.push(['muted', 'clock', V.status.label === 'Ended' ? 'This recurring invoice has ended.' : 'Paused — no invoices are generated until you resume it.']);
@@ -116,6 +124,21 @@
         <dl class="fwq-vw-facts"><div><dt>Date</dt><dd>${esc(fmtDate(s.issue_date))}</dd></div>${s.applied ? `<div><dt>Applied</dt><dd>${esc(m$(s.applied))}</dd></div>` : ''}</dl>
         ${V.reason ? `<p class="fwq-vw-note"><b>Reason:</b> ${esc(V.reason)}</p>` : ''}</div>`;
     }
+    if (T === 'delivery_note') {
+      const fact = (k, v) => (v ? `<div><dt>${k}</dt><dd>${v}</dd></div>` : '');
+      return `<div class="fwq-vw-sum">
+        <div class="fwq-vw-sum__label">${V.status.key === 'delivered' ? 'Delivered on' : 'Delivery date'}</div>
+        <div class="fwq-vw-sum__big${V.status.key === 'delivered' ? ' is-paid' : ''}">${V.status.key === 'delivered' ? icon('check') + esc(fmtDate(s.received_on)) : esc(fmtDate(s.date))}</div>
+        <div class="fwq-vw-sum__sub">${lineCount(s.lines)}${s.to_follow ? ', part of the order' : ''}</div>
+        <dl class="fwq-vw-facts">
+          ${fact('Received by', esc(s.received_by))}
+          ${fact('On site', esc(s.contact))}
+          ${fact('Phone', s.phone ? `<a href="tel:${esc(s.phone.replace(/[^+\d]/g, ''))}">${esc(s.phone)}</a>` : '')}
+          ${fact('Driver', esc(s.driver))}
+          ${fact('Vehicle', esc(s.vehicle))}
+          ${fact('Reference', esc(s.reference))}
+        </dl></div>`;
+    }
     return `<div class="fwq-vw-sum">
       <div class="fwq-vw-sum__label">Each invoice</div>
       <div class="fwq-vw-sum__big">${esc(m$(s.total))}</div>
@@ -153,6 +176,7 @@
           ${T === 'invoice' && ms.paid > 0 && ms.status !== 'paid' ? `<div class="fwq-vw-bar fwq-vw-bar--sm"><i style="width:${Math.min(100, ms.paid / ms.amount * 100)}%"></i></div>` : ''}
         </div>`).join('')}</div>`));
     }
+    if (T === 'invoice' && V.delivery) parts.push(deliverySec());
     if (T === 'invoice') {
       if ((V.payments || []).length) {
         parts.push(railSec('iq-pay', 'Payments', `<div class="fwq-vw-list">${V.payments.map((p) => `<div class="fwq-vw-list__row">
@@ -183,10 +207,24 @@
     parts.push(railSec('history', 'Timeline', acts.length || emails.length ? `<ol class="fwq-vw-tl">${timeline(acts, emails)}</ol>` : '<p class="fwq-vw-muted">Nothing has happened yet.</p>'));
     el.rail.innerHTML = parts.join('');
   }
+  // delivery notes of this invoice, how far the order is, and the way to make the next one
+  function deliverySec() {
+    const d = V.delivery;
+    const can = V.actions.some((a) => a.key === 'delivery');
+    if (!d.notes.length && !can) return '';
+    const state = { none: '', part: lineCount(d.left) + ' still to go out', ready: 'Everything is on a delivery note', done: 'Delivered in full' }[d.state];
+    return railSec('iq-delivery', 'Delivery', `${state ? `<p class="fwq-dn-state" data-state="${esc(d.state)}">${icon(d.state === 'done' ? 'check' : 'clock', 'i--sm')}${esc(state)}</p>` : ''}
+      ${d.notes.length ? `<div class="fwq-vw-list">${d.notes.map((n) => `<a class="fwq-vw-list__row" href="${esc(viewUrl('delivery_note', n.id))}">
+        <span class="fwq-vw-list__ic${n.status.key === 'delivered' ? '' : ' is-quiet'}">${icon('iq-delivery')}</span>
+        <div><b>${esc(n.number)}</b><small>${esc(fmtDate(n.received_on || n.date))}${pill(n.status)}</small></div>
+        <span class="fwq-vw-muted">${lineCount(n.lines)}</span></a>`).join('')}</div>` : ''}
+      ${can && (d.state === 'none' || d.state === 'part') ? `<button class="btn btn--sm fwq-dn-new" type="button" data-act="delivery">${icon('plus')}<span>${d.state === 'part' ? 'Next delivery note' : 'New delivery note'}</span></button>` : ''}`);
+  }
   const railSec = (ic, title, body) => `<section class="fwq-vw-sec"><h3>${icon(ic, 'i--sm')}${esc(title)}</h3>${body}</section>`;
   const ACT_ICON = { created: 'plus', edited: 'pen', reposted: 'pen', sent: 'send', send_failed: 'alert', viewed: 'eye', accepted: 'iq-accept', declined: 'iq-decline', converted: 'iq-convert',
     issued: 'check', payment: 'iq-pay', refund: 'iq-refund', credit: 'iq-credit', unapplied: 'undo', approved: 'check', cancelled: 'iq-void', voided: 'iq-void', reverted: 'undo',
-    written_off: 'minus', uncollectible: 'ban', archived: 'archive', restored: 'undo', deleted: 'trash', generated: 'zap', generate_failed: 'alert', paused: 'clock', resumed: 'play', pay_link: 'iq-pay', reminder: 'bell' };
+    written_off: 'minus', uncollectible: 'ban', archived: 'archive', restored: 'undo', deleted: 'trash', generated: 'zap', generate_failed: 'alert', paused: 'clock', resumed: 'play', pay_link: 'iq-pay', reminder: 'bell',
+    delivery_note: 'iq-delivery', delivered: 'check', undelivered: 'undo' };
   function timeline(acts, emails) {
     // email failures already appear as send_failed entries; show the email log only where it adds the delivery result
     const items = acts.map((a) => ({ at: a.at, html: `<li class="fwq-vw-tl__item${a.action === 'send_failed' || a.action === 'generate_failed' ? ' is-bad' : ''}"><span class="fwq-vw-tl__ic">${icon(ACT_ICON[a.action] || 'check')}</span>
@@ -286,7 +324,14 @@
   async function run(key) {
     const s = V.summary || {};
     switch (key) {
-      case 'edit': location.href = V.links.edit; return;
+      case 'edit': if (T === 'delivery_note') return deliveryDialog(); location.href = V.links.edit; return;
+      case 'delivery': return deliveryDialog();
+      case 'deliver': return receivedDialog();
+      case 'undeliver': {
+        const ok = await dialog({ title: 'Not delivered after all?', body: esc(V.number) + ' goes back to "To deliver". ' + (s.signed ? 'The name, date and signature' : 'The name and date') + ' of who received it are removed.', confirm: 'Yes, undo', danger: true });
+        if (ok) act('undeliver', {}, { done: () => toast('Back to "To deliver"') }).catch(() => {});
+        return;
+      }
       case 'pdf': window.open(V.links.pdf + '&inline=1', '_blank', 'noopener'); return;
       case 'duplicate': location.href = editUrl(T) + '&from=' + T + ':' + V.id; return;
       case 'recurring': location.href = editUrl('recurring') + '&from=invoice:' + V.id; return;
@@ -380,6 +425,10 @@
       }
       case 'apply': return applyDialog();
       case 'cancel':
+        if (T === 'delivery_note') {
+          return modal('Cancel ' + V.number + '?', field('Reason <small>(optional)</small>', '<input class="input" name="reason" maxlength="255" placeholder="e.g. Customer asked for another day">'), 'Cancel delivery note',
+            { danger: true, icon: 'iq-void', lead: 'Its goods can go on another delivery note. The number stays used. The invoice does not change.', submit: async (f) => { await act('cancel', { reason: val(f, 'reason') }, { fail: (e) => { throw e; } }); toast('Delivery note cancelled'); } });
+        }
         return modal('Cancel ' + V.number + '?', field('Reason <small>(optional)</small>', '<input class="input" name="reason" maxlength="255">'), 'Cancel credit note',
           { danger: true, lead: V.raw_status === 'approved' ? 'Its ledger entry is reversed.' : '', submit: async (f) => { await act('cancel', { reason: val(f, 'reason') }, { fail: (e) => { throw e; } }); toast('Credit note cancelled'); } });
       case 'run': {
@@ -412,7 +461,7 @@
           <div class="fwq-vw-choices">
             <a class="fwq-vw-choice" href="/mail/">${icon('mail')}<span><b>Set up Mail</b><small>Add your mailbox (with its SMTP server), then come back.</small></span></a>
             ${T === 'invoice' && V.raw_status === 'draft' ? `<button class="fwq-vw-choice" type="button" data-pick="issue">${icon('check')}<span><b>Issue without emailing</b><small>You will send the PDF yourself.</small></span></button>` : ''}
-            ${T !== 'credit_note' ? `<button class="fwq-vw-choice" type="button" data-pick="link">${icon('link')}<span><b>Copy the customer link</b><small>Paste it into WhatsApp or SMS.</small></span></button>` : ''}
+            ${T === 'quote' || T === 'invoice' ? `<button class="fwq-vw-choice" type="button" data-pick="link">${icon('link')}<span><b>Copy the customer link</b><small>Paste it into WhatsApp or SMS.</small></span></button>` : ''}
             <button class="fwq-vw-choice" type="button" data-pick="pdf">${icon('download')}<span><b>Download the PDF</b></span></button>
           </div></div>`, '', 'width:min(520px,100%)');
       m.addEventListener('click', (e) => { const p = e.target.closest('[data-pick]'); if (p) { closeModal(m); run(p.dataset.pick); } });
@@ -444,6 +493,182 @@
           }, { fail: (e) => { throw e; } });
           toast((kind === 'reminder' ? 'Reminder sent to ' : 'Sent to ') + (r.emailed || []).join(', '));
         } });
+  }
+
+  // ------------------------------------------------------------ delivery notes
+  const qtyText = (n) => String(Math.round(Number(n || 0) * 1000) / 1000);
+  const options = (list) => list.map((v) => `<option value="${esc(v)}"></option>`).join('');
+
+  // make a delivery note for this invoice, or change this (open) delivery note
+  async function deliveryDialog() {
+    const editing = T === 'delivery_note';
+    let d;
+    try { d = (await api.get('view.php', { action: 'delivery', id: editing ? 0 : V.id, note: editing ? V.id : 0 })).form; } catch (e) { toastError(e); return; }
+    if (!d.lines.some((l) => l.left > 0)) { nothingLeftDialog(d); return; }
+    const todo = d.lines.filter((l) => l.left > 0);
+    const full = d.lines.filter((l) => l.left <= 0);
+    let heading = '';
+    const rows = todo.map((l) => {
+      const [first, ...rest] = l.description.split('\n');
+      const head = l.heading !== heading ? (heading = l.heading, l.heading ? `<div class="fwq-dn-head">${esc(l.heading)}</div>` : '') : '';
+      const unit = l.unit && l.unit.toLowerCase() !== 'ea' ? ' ' + esc(l.unit) : '';
+      return `${head}<div class="fwq-dn-line" data-left="${l.left}">
+        <div class="fwq-dn-line__text"><b>${esc(first)}</b>${rest.join(' ').trim() ? `<small>${esc(rest.join(' '))}</small>` : ''}
+          <small>${qtyText(l.ordered)}${unit} ordered${l.before > 0 ? ` · ${qtyText(l.before)} on other notes · <em>${qtyText(l.left)} left</em>` : ''}</small></div>
+        <div class="fwq-dn-qty"><button type="button" data-step="-1" aria-label="Fewer">${icon('minus')}</button>
+          <input class="input" name="qty_${esc(l.key)}" data-key="${esc(l.key)}" inputmode="decimal" autocomplete="off" value="${qtyText(l.quantity)}" aria-label="Quantity to deliver: ${esc(first)}">
+          <button type="button" data-step="1" aria-label="More">${icon('plus')}</button></div>
+      </div>`;
+    }).join('');
+    const made = !editing && V.delivery ? V.delivery.notes.filter((n) => n.status.key !== 'cancelled') : [];
+    const ok = await modal(editing ? 'Edit ' + d.note.number : 'Delivery note', `
+      ${made.length ? `<p class="fwq-dn-made">${icon('iq-delivery', 'i--sm')}<span>Already made: ${made.map((n) => `<a href="${esc(viewUrl('delivery_note', n.id))}">${esc(n.number)}</a>`).join(', ')}. This one takes what is left.</span></p>` : ''}
+      <div class="fwq-dn-bar"><h3>What is going out</h3><span class="fwq-dn-count" aria-live="polite"></span>
+        <button type="button" class="fwq-link" data-all="1">All</button><button type="button" class="fwq-link" data-all="0">None</button></div>
+      <div class="fwq-dn-lines">${rows}</div>
+      ${full.length ? `<p class="hint fwq-dn-full">${icon('check', 'i--sm')}${lineCount(full.length)} already on a delivery note in full: ${full.slice(0, 4).map((l) => esc(l.description.split('\n')[0])).join(', ')}${full.length > 4 ? ' and more' : ''}.</p>` : ''}
+      ${d.gone.length ? `<p class="hint fwq-dn-full">${icon('alert', 'i--sm')}Delivered earlier, but not on the invoice any more: ${d.gone.map((g) => `${qtyText(g.quantity)}${g.unit ? ' ' + esc(g.unit) : ''} ${esc(g.description)} (${esc(g.number)})`).join(', ')}. Check that you are not sending it twice.</p>` : ''}
+      <div class="fwq-dn-bar"><h3>Where to</h3></div>
+      ${d.addresses.length > 1 ? field('Customer addresses', `<select class="select" data-address><option value="">Choose…</option>${d.addresses.map((a, i) => `<option value="${i}"${a.text === d.deliver_to ? ' selected' : ''}>${esc(a.label)}</option>`).join('')}</select>`) : ''}
+      ${field('Delivery address', `<textarea class="textarea" name="deliver_to" rows="4" maxlength="1000" placeholder="Leave empty if the customer collects">${esc(d.deliver_to)}</textarea>`)}
+      <div class="row">${field('Ask for', `<input class="input" name="contact_name" maxlength="120" list="dnContacts" autocomplete="off" value="${esc(d.contact_name)}" placeholder="Who is on site">`)}
+        ${field('Phone', `<input class="input" name="contact_phone" type="tel" maxlength="64" autocomplete="off" value="${esc(d.contact_phone)}">`)}</div>
+      <div class="fwq-dn-bar"><h3>Details</h3></div>
+      <div class="row">${field('Delivery date', `<input class="input" type="date" name="delivery_date" value="${esc(d.delivery_date)}" required>`)}
+        ${field('Order number / reference', `<input class="input" name="reference" maxlength="120" value="${esc(d.reference)}">`)}</div>
+      <div class="row">${field('Driver', `<input class="input" name="driver" maxlength="120" list="dnDrivers" autocomplete="off" value="${esc(d.driver)}">`)}
+        ${field('Vehicle registration', `<input class="input" name="vehicle" maxlength="60" list="dnVehicles" autocomplete="off" value="${esc(d.vehicle)}">`)}</div>
+      ${field('Instructions', `<textarea class="textarea" name="notes" rows="2" maxlength="4000" placeholder="e.g. Offload at the service entrance">${esc(d.notes)}</textarea>`, 'Printed on the delivery note. Prices never are.')}
+      <datalist id="dnContacts">${options(d.contacts.map((c) => c.name))}</datalist><datalist id="dnDrivers">${options(d.recent.drivers)}</datalist><datalist id="dnVehicles">${options(d.recent.vehicles)}</datalist>`,
+      editing ? 'Save changes' : 'Create delivery note', { wide: true, icon: editing ? 'check' : 'iq-delivery',
+        init: (f) => {
+          const inputs = $$('.fwq-dn-qty input', f);
+          const num = (i) => Number(String(i.value).replace(/\s/g, '').replace(',', '.')) || 0;
+          const count = () => {
+            let n = 0;
+            inputs.forEach((i) => {
+              const row = i.closest('.fwq-dn-line');
+              const q = num(i);
+              const over = q > Number(row.dataset.left) + 0.0004;
+              if (q > 0) n++;
+              row.classList.toggle('is-off', q <= 0);
+              row.classList.toggle('is-over', over);
+              i.setAttribute('aria-invalid', over ? 'true' : 'false');
+            });
+            $('.fwq-dn-count', f).textContent = n ? lineCount(n) : 'Nothing yet';
+          };
+          f.addEventListener('input', (e) => {
+            if (e.target.closest('.fwq-dn-qty')) count();
+            if (e.target.name === 'contact_name') { const c = d.contacts.find((x) => x.name === e.target.value); if (c && c.phone) f.elements.contact_phone.value = c.phone; }
+          });
+          f.addEventListener('change', (e) => { if (e.target.matches('[data-address]') && e.target.value !== '') f.elements.deliver_to.value = d.addresses[Number(e.target.value)].text; });
+          f.addEventListener('click', (e) => {
+            const step = e.target.closest('[data-step]');
+            const all = e.target.closest('[data-all]');
+            if (step) {
+              const i = $('input', step.parentNode);
+              const left = Number(i.closest('.fwq-dn-line').dataset.left);
+              i.value = qtyText(Math.max(0, Math.min(left, num(i) + Number(step.dataset.step))));
+              count();
+            } else if (all) {
+              inputs.forEach((i) => { i.value = all.dataset.all === '1' ? qtyText(i.closest('.fwq-dn-line').dataset.left) : '0'; });
+              count();
+            }
+          });
+          count();
+        },
+        submit: async (f) => {
+          const body = { lines: $$('.fwq-dn-qty input', f).map((i) => ({ key: i.dataset.key, quantity: i.value })) };
+          ['delivery_date', 'deliver_to', 'contact_name', 'contact_phone', 'reference', 'driver', 'vehicle', 'notes'].forEach((k) => { body[k] = val(f, k); });
+          const r = await act(editing ? 'edit' : 'delivery', body, { reload: editing, fail: (e) => { throw e; } });
+          if (editing) { toast('Delivery note saved'); return; }
+          try { sessionStorage.setItem('qi-flash', 'Delivery note ' + r.number + ' is ready to print or email.'); } catch (e) { /* private mode */ }
+          location.href = viewUrl('delivery_note', r.id);
+        } });
+    return ok;
+  }
+
+  // everything is on a note already: show the notes instead of an empty form
+  function nothingLeftDialog(d) {
+    const notes = V.delivery ? V.delivery.notes.filter((n) => n.status.key !== 'cancelled') : [];
+    openModal(tempModal(`<div class="fwm-dialog__head"><h2>${notes.length ? 'Nothing left to deliver' : 'Nothing to deliver'}</h2><button class="icon-btn" type="button" data-close aria-label="Close">${icon('x')}</button></div>
+      <div class="fwm-dialog__body"><p class="fwm-dialog__lead">${notes.length ? 'Everything on ' + esc(d.invoice.number) + ' is already on a delivery note. Open it to print or email it' + (notes.some((n) => n.status.key === 'open') ? ', mark it as delivered, or cancel it to send its goods differently.' : '.') : esc(d.invoice.number) + ' has no lines with a quantity to deliver.'}</p>
+        <div class="fwq-vw-choices">${notes.map((n) => `<a class="fwq-vw-choice" href="${esc(viewUrl('delivery_note', n.id))}">${icon('iq-delivery')}<span><b>${esc(n.number)}</b><small>${esc(fmtDate(n.received_on || n.date))} · ${esc(n.status.label)} · ${lineCount(n.lines)}</small></span></a>`).join('')}</div></div>`, '', 'width:min(520px,100%)'));
+  }
+
+  // the goods arrived: who received them, when, and their signature on this screen
+  function receivedDialog() {
+    let pad = null;
+    return modal('Mark as delivered', `
+      <div class="row">${field('Received by', `<input class="input" name="received_by" maxlength="120" autocomplete="off" value="${esc(V.summary.contact || '')}" placeholder="Name and surname">`)}
+        ${field('Date received', `<input class="input" type="date" name="received_on" value="${esc(V.today)}" max="${esc(V.today)}">`)}</div>
+      <div class="field"><span class="label">Signature <small>(optional)</small></span>
+        <div class="fwq-dn-sign"><canvas role="img" aria-label="Signature area. Sign with a finger, pen or mouse."></canvas><span class="fwq-dn-sign__hint">Sign here</span>
+          <button type="button" class="btn btn--sm" data-clear hidden>${icon('undo')}<span>Clear</span></button></div>
+        <span class="hint">Hand over your phone or tablet to sign. Leave it empty if you have a signed paper copy.</span></div>
+      ${field('Remarks <small>(optional)</small>', '<textarea class="textarea" name="received_notes" rows="2" maxlength="500" placeholder="Shortages, damage or anything else"></textarea>')}`,
+      'Mark as delivered', { icon: 'check',
+        init: (f) => { pad = signaturePad($('.fwq-dn-sign', f)); },
+        submit: async (f) => {
+          await act('deliver', { received_by: val(f, 'received_by'), received_on: val(f, 'received_on'), received_notes: val(f, 'received_notes'), signature: pad.png() }, { fail: (e) => { throw e; } });
+          toast('Marked as delivered');
+        } });
+  }
+
+  function signaturePad(box) {
+    const cv = $('canvas', box);
+    const clear = $('[data-clear]', box);
+    const ctx = cv.getContext('2d');
+    let strokes = [];
+    let cur = null;
+    const trace = (c, pts) => {
+      c.beginPath();
+      c.moveTo(pts[0][0], pts[0][1]);
+      if (pts.length === 1) c.lineTo(pts[0][0] + 0.1, pts[0][1]);
+      for (let i = 1; i < pts.length; i++) c.quadraticCurveTo(pts[i - 1][0], pts[i - 1][1], (pts[i - 1][0] + pts[i][0]) / 2, (pts[i - 1][1] + pts[i][1]) / 2);
+      c.stroke();
+    };
+    const pen = (c) => { c.lineWidth = 2.2; c.lineCap = 'round'; c.lineJoin = 'round'; c.strokeStyle = '#1b1b3a'; };
+    const draw = () => {
+      const w = cv.clientWidth;
+      const h = cv.clientHeight;
+      const dpr = Math.min(3, window.devicePixelRatio || 1);
+      if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      pen(ctx);
+      strokes.forEach((s) => trace(ctx, s));
+      clear.hidden = !strokes.length;
+      box.classList.toggle('is-signed', strokes.length > 0);
+    };
+    const at = (e) => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    cv.addEventListener('pointerdown', (e) => { if (e.button > 0) return; e.preventDefault(); cv.setPointerCapture(e.pointerId); cur = [at(e)]; strokes.push(cur); draw(); });
+    cv.addEventListener('pointermove', (e) => { if (!cur) return; cur.push(at(e)); draw(); });
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((n) => cv.addEventListener(n, () => { cur = null; }));
+    clear.addEventListener('click', () => { strokes = []; draw(); });
+    if (window.ResizeObserver) new ResizeObserver(draw).observe(cv); // sized once the dialog is open, and again when a phone is turned
+    else requestAnimationFrame(draw);
+    return {
+      // just the ink, cropped, so it fills the signature line; '' when nothing was drawn
+      png: () => {
+        if (!strokes.length) return '';
+        const xs = strokes.flat().map((p) => p[0]);
+        const ys = strokes.flat().map((p) => p[1]);
+        const x = Math.min(...xs) - 6;
+        const y = Math.min(...ys) - 6;
+        const w = Math.max(...xs) - x + 6;
+        const h = Math.max(...ys) - y + 6;
+        const k = Math.min(2, 1200 / w, 600 / h);
+        const out = document.createElement('canvas');
+        out.width = Math.max(1, Math.ceil(w * k));
+        out.height = Math.max(1, Math.ceil(h * k));
+        const c = out.getContext('2d');
+        c.setTransform(k, 0, 0, k, -x * k, -y * k);
+        pen(c);
+        strokes.forEach((s) => trace(c, s));
+        return out.toDataURL('image/png');
+      },
+    };
   }
 
   function paymentDialog() {

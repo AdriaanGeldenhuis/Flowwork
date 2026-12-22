@@ -20,7 +20,7 @@ require_once __DIR__ . '/DocumentPdfService.php';
 
 final class QiMail
 {
-    public const KINDS = ['quote', 'invoice', 'credit_note', 'reminder'];
+    public const KINDS = ['quote', 'invoice', 'credit_note', 'delivery_note', 'reminder'];
 
     private const DEFAULTS = [
         'quote' => [
@@ -34,6 +34,10 @@ final class QiMail
         'credit_note' => [
             'subject' => 'Credit note {number} from {company}',
             'body' => "Hi {first_name},\n\nPlease find credit note {number} for {total} attached.\n\nKind regards\n{sender}",
+        ],
+        'delivery_note' => [
+            'subject' => 'Delivery note {number} for invoice {invoice}',
+            'body' => "Hi {first_name},\n\nPlease find delivery note {number} for invoice {invoice} attached, dated {delivery_date}.\n\nKind regards\n{sender}",
         ],
         'reminder' => [
             'subject' => 'Reminder: invoice {number} — {balance} outstanding',
@@ -218,6 +222,8 @@ final class QiMail
             '{company}' => $m['company']['name'],
             '{sender}' => $sender,
             '{link}' => $link,
+            '{invoice}' => $m['type'] === 'invoice' ? $m['number'] : (string)($m['invoice']['number'] ?? ''),
+            '{delivery_date}' => $date($m['delivery']['date'] ?? null),
         ];
         // the placeholders of templates written for the previous editor
         $v += [

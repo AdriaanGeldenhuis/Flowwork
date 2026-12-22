@@ -188,7 +188,7 @@ final class CrmDedupe
                 $db->prepare("UPDATE `$t` SET account_id = ? WHERE company_id = ? AND account_id = ?")->execute([$keepId, $companyId, $loserId]);
             }
             $repoint = [
-                ['quotes', 'customer_id'], ['invoices', 'customer_id'], ['credit_notes', 'customer_id'], ['recurring_invoices', 'customer_id'],
+                ['quotes', 'customer_id'], ['invoices', 'customer_id'], ['credit_notes', 'customer_id'], ['recurring_invoices', 'customer_id'], ['delivery_notes', 'customer_id'],
                 ['journal_lines', 'customer_id'], ['journal_lines', 'supplier_id'],
                 ['ap_bills', 'supplier_id'], ['ap_payments', 'supplier_id'], ['vendor_credits', 'supplier_id'], ['purchase_orders', 'supplier_id'],
                 ['cost_items', 'supplier_id'], ['projects', 'client_id'], ['shopping_stores', 'crm_account_id'],
