@@ -254,7 +254,7 @@ final class QiWriter
                 if (!$invoice) {
                     $fail('That invoice was not found.', 'invoice');
                 } elseif ($invoice['status'] === 'draft') {
-                    $fail('Invoice ' . $invoice['invoice_number'] . ' is still a draft — change the invoice itself instead of crediting it.', 'invoice');
+                    $fail('Invoice ' . $invoice['invoice_number'] . ' has not been issued yet — change the invoice itself instead of crediting it.', 'invoice');
                     $invoice = null;
                 } elseif (!empty($invoice['deleted_at']) || $invoice['status'] === 'cancelled') {
                     $fail('Invoice ' . $invoice['invoice_number'] . ' was voided or deleted, so it cannot be credited.', 'invoice');

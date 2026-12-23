@@ -369,7 +369,7 @@ final class QiActions
         try {
             $inv = self::lock($db, $companyId, 'invoice', $id);
             if (in_array($inv['status'], ['cancelled', 'written_off', 'refunded'], true)) throw new QiInvalid('This invoice is already closed (' . str_replace('_', ' ', $inv['status']) . ').');
-            if ($inv['status'] === 'draft') throw new QiInvalid('A draft has nothing to void — delete it instead.');
+            if ($inv['status'] === 'draft') throw new QiInvalid('This invoice was never issued, so there is nothing to void — delete it instead.');
             self::assertNothingAllocated($db, $companyId, $inv, 'void');
             $db->prepare("UPDATE invoices SET status = 'cancelled', balance_due = 0, cancellation_reason = ?, updated_at = NOW() WHERE id = ? AND company_id = ?")
                ->execute([$reason ?: null, $id, $companyId]);

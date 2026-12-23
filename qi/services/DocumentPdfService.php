@@ -29,10 +29,9 @@ class DocumentPdfService
      * Render the document, write it to storage/qi/... and (for invoices and
      * quotes) persist pdf_path on the row.
      *
-     * $asSent: the copy that goes to the customer (an email). Sending takes a
-     * document out of draft, so a draft is drawn without its "Draft" stamp,
-     * and that copy is not stored: the step that marks it sent files the
-     * final one.
+     * $asSent: the copy that goes to the customer (an email). For a document
+     * still in draft that copy is not stored: the step that marks it sent
+     * files the final one.
      *
      * @param string $type 'invoice' | 'quote' | 'credit_note' | 'delivery_note'
      * @return array{bytes:string, filename:string, number:string, customer_id:int, rel_path:?string, abs_path:?string}|null
@@ -143,7 +142,8 @@ class DocumentPdfService
 
     /**
      * PDF bytes for a document as the company has designed it (no storage).
-     * $asSent: drawn as the customer receives it, without a "Draft" stamp.
+     * $asSent: drawn as the customer receives it (a draft credit note loses
+     * its "Draft" stamp; quotes and invoices never have one).
      */
     public static function bytes(PDO $db, int $companyId, string $type, int $docId, ?array &$model = null, bool $asSent = false): ?string
     {

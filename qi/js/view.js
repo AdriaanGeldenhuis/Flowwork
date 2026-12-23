@@ -684,7 +684,7 @@
       ${foreign ? field('Rate on the payment date <small>(1 ' + esc(V.currency) + ' in rand)</small>', `<input class="input" name="exchange_rate" inputmode="decimal" value="${esc(String(s.exchange_rate || ''))}">`, 'A different rate from the invoice books the difference as a realised exchange gain or loss.') : ''}
       ${field('Note <small>(optional)</small>', '<input class="input" name="notes" maxlength="2000">')}
       ${(V.milestones || []).length ? `<p class="hint" style="margin-top:12px">${icon('coins', 'i--sm')} The payment fills the schedule in order, oldest first.</p>` : ''}`,
-      'Record payment', { icon: 'iq-pay', lead: V.raw_status === 'draft' ? 'This draft is issued first (posted to the ledger), then the payment is recorded.' : '',
+      'Record payment', { icon: 'iq-pay', lead: V.raw_status === 'draft' ? 'This invoice is issued first (posted to the ledger), then the payment is recorded.' : '',
         submit: async (f) => {
           const r = await act('payment', { amount: val(f, 'amount'), date: val(f, 'date'), method: val(f, 'method'), reference: val(f, 'reference'), notes: val(f, 'notes'),
             exchange_rate: foreign ? val(f, 'exchange_rate') : null, idempotency_key: key }, { fail: (e) => { throw e; } });

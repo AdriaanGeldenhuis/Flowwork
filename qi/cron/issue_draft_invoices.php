@@ -33,7 +33,7 @@ $st = $DB->prepare($sql);
 $st->execute($companyId > 0 ? [$companyId] : []);
 $rows = $st->fetchAll(PDO::FETCH_ASSOC);
 
-echo ($apply ? 'Issuing' : 'Dry run — would issue') . ' ' . count($rows) . ' draft ' . (count($rows) === 1 ? 'invoice' : 'invoices')
+echo ($apply ? 'Issuing' : 'Dry run — would issue') . ' ' . count($rows) . ' unissued ' . (count($rows) === 1 ? 'invoice' : 'invoices')
    . ($companyId > 0 ? " of company $companyId" : '') . ".\n";
 $issued = 0;
 $failed = 0;
@@ -53,7 +53,7 @@ foreach ($rows as $r) {
     }
 }
 if ($apply) {
-    echo "Done: $issued issued, $failed left as drafts.\n";
+    echo "Done: $issued issued, $failed left unissued.\n";
 } elseif ($rows) {
     echo "Nothing was changed. Run again with --apply to issue them.\n";
 }

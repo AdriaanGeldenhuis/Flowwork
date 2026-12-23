@@ -73,7 +73,7 @@ try {
                 static fn(array $i) => ($i['severity'] ?? '') === 'error'
             ));
             if ($s20Errors) {
-                qi_pdf_refuse(422, 'This draft is not a valid SARS tax invoice yet, so no PDF was made. Fix the issues below, then try again.', $s20Errors, $wantsJson);
+                qi_pdf_refuse(422, 'This invoice is not a valid SARS tax invoice yet, so no PDF was made. Fix the issues below, then try again.', $s20Errors, $wantsJson);
             }
         }
     }

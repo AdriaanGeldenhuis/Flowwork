@@ -88,7 +88,7 @@
     if (k.due_week) brief.push(`${k.due_week} due this week`);
     if (k.expiring) brief.push(`${k.expiring} ${k.expiring === 1 ? 'quote expires' : 'quotes expire'} within 7 days`);
     // only drafts left from before invoices were issued on save
-    if (k.draft_invoices) brief.push(`${k.draft_invoices} old draft ${k.draft_invoices === 1 ? 'invoice' : 'invoices'} still to issue`);
+    if (k.draft_invoices) brief.push(`${k.draft_invoices} older ${k.draft_invoices === 1 ? 'invoice' : 'invoices'} still to issue`);
     const coll = d.series.map((m) => m.collected);
     const inv = d.series.map((m) => m.invoiced);
     el.view.innerHTML = `<div class="fwq-ov">

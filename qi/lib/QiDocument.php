@@ -563,7 +563,8 @@ final class QiDocument
             $expired = in_array($s, ['sent', 'viewed', 'draft'], true) && !empty($doc['expiry_date']) && $doc['expiry_date'] < $today && $s !== 'draft';
             if ($expired) return ['key' => 'expired', 'label' => 'Expired', 'tone' => 'muted', 'stamp' => 'Expired'];
             return match ($s) {
-                'draft' => ['key' => 'draft', 'label' => 'Draft', 'tone' => 'muted', 'stamp' => 'Draft'],
+                // left from before quotes had no draft: reads as open, never stamped
+                'draft' => ['key' => 'draft', 'label' => 'Open', 'tone' => 'muted', 'stamp' => null],
                 // open from the moment it is made; "Sent" once the customer has been emailed it
                 'sent' => ['key' => 'sent', 'label' => empty($doc['sent_at']) ? 'Open' : 'Sent', 'tone' => 'info', 'stamp' => null],
                 'viewed' => ['key' => 'viewed', 'label' => 'Viewed', 'tone' => 'info', 'stamp' => null],
@@ -583,7 +584,8 @@ final class QiDocument
                 return ['key' => 'overdue', 'label' => 'Overdue', 'tone' => 'danger', 'stamp' => null];
             }
             return match ($s) {
-                'draft' => ['key' => 'draft', 'label' => 'Draft', 'tone' => 'muted', 'stamp' => 'Draft'],
+                // left from before: not in the books until issued, but never stamped
+                'draft' => ['key' => 'draft', 'label' => 'Not issued', 'tone' => 'muted', 'stamp' => null],
                 'sent', 'viewed', 'overdue' => ['key' => 'due', 'label' => $s === 'viewed' ? 'Viewed' : 'Awaiting payment', 'tone' => 'info', 'stamp' => null],
                 'part-paid' => ['key' => 'part-paid', 'label' => 'Part paid', 'tone' => 'warning', 'stamp' => null],
                 'paid' => ['key' => 'paid', 'label' => 'Paid', 'tone' => 'success', 'stamp' => 'Paid'],

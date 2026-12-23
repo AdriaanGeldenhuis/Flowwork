@@ -1,10 +1,8 @@
 <?php
 /**
- * The copy a customer is sent never says "Draft". Quotes and invoices have no
- * draft any more, so a new one never carries the stamp. A draft left from
- * before still shows it in the app, but the PDF attached to an email is drawn
- * as sent (no "Draft" stamp) and is not stored while it is still a draft.
- * Other stamps (Accepted, Paid) stay on the customer's copy.
+ * A quote or invoice never says "Draft": not in the app, not on the PDF and
+ * not on the copy a customer is sent. A draft left from before is still not
+ * stored when emailed. Other stamps (Accepted, Paid) stay.
  */
 require __DIR__ . '/../lib/bootstrap.php';
 require_once FLOWWORK_ROOT . '/qi/lib/QiSchema.php';
@@ -41,7 +39,7 @@ assert_eq(null, $stampOf('quote', $qid, false), 'a new quote has no Draft stamp,
 // (the migration moves these to open; until it runs, they still exist)
 $DB->exec("UPDATE quotes SET status = 'draft' WHERE id = $qid");
 \DocumentPdfService::generateAndFile($DB, $C, 'quote', $qid);
-assert_eq('Draft', $stampOf('quote', $qid, false), 'the in-app PDF of a draft quote is stamped Draft');
+assert_eq(null, $stampOf('quote', $qid, false), 'even a draft quote left from before has no Draft stamp in the app');
 assert_eq(null, $stampOf('quote', $qid, true), 'the customer copy of a draft quote has no Draft stamp');
 
 // the emailed copy (render as sent) is not stored while the quote is a draft
@@ -73,7 +71,11 @@ assert_eq(null, $stampOf('invoice', (int)$inv['id'], false), 'a new invoice has 
 // ---------------------------------------------------------------- a draft invoice left from before
 $iid = make_invoice($DB, $cust, [[1, 1000.00, 15, 'Work']]);
 \DocumentPdfService::generateAndFile($DB, $C, 'invoice', $iid);
-assert_eq('Draft', $stampOf('invoice', $iid, false), 'the in-app PDF of a draft invoice is stamped Draft');
+assert_eq(null, $stampOf('invoice', $iid, false), 'even a draft invoice left from before has no Draft stamp in the app');
+foreach (['quote', 'invoice'] as $t) {
+    $st = QiDocument::status($t, ['status' => 'draft']);
+    assert_true($st['stamp'] === null && stripos($st['label'], 'draft') === false, "a draft $t is never shown as Draft");
+}
 assert_eq(null, $stampOf('invoice', $iid, true), 'the customer copy of a draft invoice has no Draft stamp');
 $before = $stored('invoices', $iid);
 $r = DocumentPdfService::render($DB, $C, 'invoice', $iid, true);
